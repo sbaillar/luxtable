@@ -95,6 +95,8 @@ import Testing
         let d = Date(timeIntervalSince1970: 1_786_000_000) // an August instant (EDT, -4h)
         #expect(SmartCriteria.wallClockMs(d, timeZone: tz) == 1_786_000_000_000 - 4 * 3_600_000)
         #expect(SmartCriteria.date(wallClockMs: SmartCriteria.wallClockMs(d, timeZone: tz), timeZone: tz) == d)
+        #expect(SmartCriteria.wallClockMs(Date(timeIntervalSince1970: 1e300), timeZone: tz) == .max)
+        #expect(SmartCriteria.wallClockMs(Date(timeIntervalSince1970: -1e300), timeZone: tz) == .min)
         var draft = SmartFolderDraft()
         draft.useDateFrom = true
         draft.useDateTo = true

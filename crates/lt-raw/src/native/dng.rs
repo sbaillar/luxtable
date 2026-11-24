@@ -952,4 +952,35 @@ mod tests {
         assert!(RawFile::from_bytes(&f).unwrap().decode().is_err());
         assert!(lossy_block(&s.encode(&[9; 16 * 16], 16, 16), &mut [0; 256], 8, 1).is_err());
     }
+
+    /// Overwrite the inline value of a one-LONG tag in a little-endian file.
+    fn set_long(f: &mut [u8], t: u16, v: u32) {
+        let mut entry = t.to_le_bytes().to_vec();
+        entry.extend([4, 0, 1, 0, 0, 0]);
+        let at = f.windows(8).position(|w| w == entry).unwrap();
+        f[at + 8..at + 12].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn tiles_claiming_more_than_the_file_holds_are_refused() {
+        // Each tile is decoded into a whole-tile buffer, and a failed
+        // allocation aborts the process: a tile size the file cannot back must
+        // be an error before anything is allocated.
+        let s = Spec {
+            tile: Some((16, 16)),
+            ..Spec::default()
+        };
+        for (tw, th) in [(1 << 24, 1 << 24), (1 << 24, 16), (16, 1 << 24)] {
+            let (mut f, _) = s.build();
+            set_long(&mut f, tag::TILE_WIDTH, tw);
+            set_long(&mut f, tag::TILE_LENGTH, th);
+            assert!(
+                matches!(
+                    RawFile::from_bytes(&f).unwrap().decode(),
+                    Err(RawError::Malformed(m)) if m.contains("tiles claim")
+                ),
+                "{tw}x{th}"
+            );
+        }
+    }
 }

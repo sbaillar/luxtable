@@ -41,6 +41,8 @@ pub const DEVELOPED_EXT: &str = "jpg";
 
 /// Largest sidecar read back to check whose it is.
 const SIDECAR_READ_MAX: u64 = 8 << 20;
+/// Largest publish state read.
+const STATE_READ_MAX: u64 = 64 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PublishError {
@@ -112,7 +114,9 @@ impl PublishState {
     /// set aside as `immich.json.corrupt` (never lost) and the state starts over.
     pub fn load(store: &Path) -> Result<Self, PublishError> {
         let path = store.join(STATE_REL);
-        let bytes = match fs::read(&path) {
+        // In the store, which can come with a folder from someone else: a
+        // regular file of a sane size, never through a link.
+        let bytes = match lt_fsutil::read_regular_capped(&path, STATE_READ_MAX, false) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(io_at(&path)(e)),
@@ -461,6 +465,13 @@ mod tests {
             Err(PublishError::Io { .. })
         ));
         assert!(s.save(t.path()).is_err());
+        // Nor is a link followed (the store can come from someone else).
+        fs::remove_dir_all(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+        assert!(matches!(
+            PublishState::load(t.path()),
+            Err(PublishError::Io { .. })
+        ));
     }
 
     #[test]

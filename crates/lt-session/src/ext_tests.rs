@@ -1606,3 +1606,42 @@ fn trash_originals_sends_an_in_place_photo_and_its_sidecars_to_the_trash() {
     ));
     assert!(e.folder.join("b.ARW").is_file());
 }
+
+/// An index that names a photo through a linked sub-folder of the user's
+/// folder (a folder from someone else can ship both): the files it leads to
+/// are neither moved to the folder's Trash nor handed to the macOS Trash.
+#[test]
+fn an_external_session_never_moves_or_trashes_through_a_linked_subfolder() {
+    struct Bin(std::sync::Mutex<Vec<PathBuf>>);
+    impl crate::Trasher for Bin {
+        fn trash(&self, paths: &[PathBuf]) -> Result<(), String> {
+            self.0.lock().unwrap().extend(paths.iter().cloned());
+            Ok(())
+        }
+    }
+    let mut e = ext(&[("a.ARW", b"aaaa")]);
+    let ids = e.register(&["Capture/a.ARW".to_owned()]);
+    let a = e.variant(ids[0]);
+    let elsewhere = e.folder.parent().unwrap().join("Other Shoot");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("keep.ARW"), b"the user's own file").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, e.folder.join("linked")).unwrap();
+    e.s.conn
+        .execute(
+            "UPDATE images SET rel_path = 'Capture/linked/keep.ARW' WHERE id = ?",
+            [ids[0].0],
+        )
+        .unwrap();
+    assert!(matches!(
+        e.s.move_to(&[a], Folder::Trash),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    let bin = Bin(std::sync::Mutex::new(Vec::new()));
+    assert!(matches!(
+        e.s.trash_originals(&[ids[0]], &bin),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(bin.0.lock().unwrap().is_empty());
+    assert!(elsewhere.join("keep.ARW").is_file());
+    assert!(!e.folder.join("Trash").join("linked").exists());
+}

@@ -206,6 +206,10 @@ private func fields(_ set: (inout IPTCMetadata) -> Void) -> IPTCMetadata {
         #expect(RustSessionStore.photo(from: r).metadata.isEmpty)
         r.metadata = RustSessionStore.record(m)
         #expect(RustSessionStore.photo(from: r).metadata == m)
+        // Numbers from an index someone else wrote: clamped, never a trap.
+        r.fileSize = .max
+        r.captureTimeMs = .max
+        #expect(RustSessionStore.photo(from: r).meta.fileSize == .max)
     }
 
     @Test func importOptionsCarryTheImportPreset() async throws {

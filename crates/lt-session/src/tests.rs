@@ -2568,3 +2568,226 @@ fn a_derived_photo_starts_with_the_source_adjustments_and_no_undo_step() {
     assert!(f.s.add_derived(item("Capture/a-Upscaled.dng"), &a).is_err());
     assert!(f.s.add_derived(item("Capture/missing.dng"), &a).is_err());
 }
+
+// ------------------------------------------- a folder from someone else ---
+//
+// A session is a folder, and it can arrive from another person with its
+// index, settings and links in it. None of that may reach outside the folder.
+
+/// A file outside the session that nothing may move, trash or replace.
+fn victim(f: &Fx, name: &str) -> PathBuf {
+    let dir = f.root.parent().unwrap().join("Documents");
+    fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
+    fs::write(&p, b"the user's own file").unwrap();
+    p
+}
+
+fn link(to: &Path, at: &Path) {
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let _ = fs::remove_dir_all(at);
+    std::os::unix::fs::symlink(to, at).unwrap();
+}
+
+/// The index as another program would open it: no protections of ours.
+fn raw_index(f: &Fx) -> rusqlite::Connection {
+    rusqlite::Connection::open(f.s.db_path()).unwrap()
+}
+
+#[test]
+fn a_shipped_index_with_a_trigger_is_rebuilt_from_the_sidecars() {
+    let mut f = fx();
+    let (_, v) = f.add("Capture/a.ARW", 0);
+    f.s.set_rating(&[v], r(3)).unwrap();
+    let doc = victim(&f, "taxes.json");
+    // The row survives the sync's clean-up delete and names a file outside.
+    let c = raw_index(&f);
+    c.execute_batch(
+        "CREATE TRIGGER keep BEFORE DELETE ON variants BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    c.execute("UPDATE variants SET sidecar = ?", [doc.to_str().unwrap()])
+        .unwrap();
+    drop(c);
+    f.reopen();
+    assert!(matches!(
+        f.s.open_report().recovery,
+        Some(Recovery::Corrupt(_))
+    ));
+    assert_eq!(f.s.variant(v).unwrap().rating, r(3), "from the sidecar");
+    assert!(f.s.locate(v).unwrap().sidecar.starts_with("Capture/"));
+    let objects: i64 =
+        f.s.conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type NOT IN ('table', 'index')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(objects, 0);
+    assert!(doc.is_file());
+}
+
+#[test]
+fn a_shipped_index_naming_paths_outside_the_session_is_rebuilt() {
+    let mut f = fx();
+    let (img, v) = f.add("Capture/a.ARW", 0);
+    let doc = victim(&f, "taxes.ARW");
+    for (column, table, value) in [
+        ("rel_path", "images", doc.to_str().unwrap()),
+        ("rel_path", "images", "Capture/../../Documents/taxes.ARW"),
+        ("rel_path", "images", "Output/a.jpg"),
+        ("sidecar", "variants", doc.to_str().unwrap()),
+        ("sidecar", "variants", "../Documents/taxes.ARW"),
+    ] {
+        let c = raw_index(&f);
+        c.execute(&format!("UPDATE {table} SET {column} = ?"), [value])
+            .unwrap();
+        drop(c);
+        f.reopen();
+        assert!(
+            matches!(f.s.open_report().recovery, Some(Recovery::Corrupt(_))),
+            "{table}.{column} = {value}"
+        );
+        assert_eq!(f.s.image(img).unwrap().rel_path.as_str(), "Capture/a.ARW");
+        assert!(f.s.variant(v).is_ok());
+    }
+    assert!(doc.is_file());
+}
+
+/// Even with a row the open-time check did not catch, no rename or trash
+/// leaves the session: both ends of every move are checked.
+#[test]
+fn moves_and_trash_never_follow_the_index_out_of_the_session() {
+    let mut f = fx();
+    let (img, v) = f.add("Capture/a.ARW", 0);
+    let v2 = f.s.new_variant(img).unwrap();
+    let doc = victim(&f, "taxes.json");
+    let bin = FakeTrash::new(f.root.parent().unwrap().join("bin"));
+
+    // An absolute sidecar path.
+    f.s.conn
+        .execute(
+            "UPDATE variants SET sidecar = ? WHERE id = ?",
+            rusqlite::params![doc.to_str().unwrap(), v2.0],
+        )
+        .unwrap();
+    assert!(matches!(
+        f.s.delete_variant(v2),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        f.s.move_to(&[v], Folder::Trash),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        f.s.trash_originals(&[img], &bin),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(doc.is_file(), "still where it was");
+    assert!(f.root.join("Capture/a.ARW").is_file(), "nothing half-moved");
+    assert!(bin.got.lock().unwrap().is_empty());
+
+    // An original reached through a linked sub-folder.
+    f.s.rebuild_index().unwrap();
+    let photo = victim(&f, "holiday.ARW");
+    link(photo.parent().unwrap(), &f.root.join("Capture/day2"));
+    f.s.conn
+        .execute(
+            "UPDATE images SET rel_path = 'Capture/day2/holiday.ARW' WHERE id = ?",
+            [img.0],
+        )
+        .unwrap();
+    assert!(matches!(
+        f.s.move_to(&[v], Folder::Trash),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(matches!(
+        f.s.trash_originals(&[img], &bin),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(photo.is_file());
+    assert!(bin.got.lock().unwrap().is_empty());
+}
+
+#[test]
+fn empty_trash_takes_only_set_aside_sidecars_and_follows_no_link() {
+    let mut f = fx();
+    let (img, _) = f.add("Capture/a.ARW", 0);
+    let v2 = f.s.new_variant(img).unwrap();
+    f.s.delete_variant(v2).unwrap();
+    let deleted = f.root.join("Trash/.lt/deleted");
+    let doc = victim(&f, "taxes.pdf");
+    // Things this app never puts there stay.
+    fs::write(deleted.join("notes.txt"), b"x").unwrap();
+    fs::write(deleted.join("x7.json"), b"{}").unwrap();
+    fs::create_dir(deleted.join("12.json")).unwrap();
+    std::os::unix::fs::symlink(&doc, deleted.join("99.json")).unwrap();
+    let bin = FakeTrash::new(f.root.parent().unwrap().join("bin"));
+    assert_eq!(f.s.empty_trash(&bin).unwrap(), 0);
+    let got: Vec<String> = bin
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(got, [format!("{}.json", v2.0)]);
+    for kept in ["notes.txt", "x7.json", "12.json", "99.json"] {
+        assert!(deleted.join(kept).symlink_metadata().is_ok(), "{kept}");
+    }
+
+    // The folder itself replaced by a link to someone's documents.
+    fs::remove_dir_all(f.root.join("Trash/.lt")).unwrap();
+    link(doc.parent().unwrap(), &deleted);
+    let bin = FakeTrash::new(f.root.parent().unwrap().join("bin2"));
+    assert!(matches!(
+        f.s.empty_trash(&bin),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(bin.got.lock().unwrap().is_empty());
+    assert!(doc.is_file());
+    // Nor is a variant set aside through it, or brought back from it.
+    let v3 = f.s.new_variant(img).unwrap();
+    assert!(matches!(
+        f.s.delete_variant(v3),
+        Err(SessionError::InvalidPath { .. })
+    ));
+    assert!(f.s.variant(v3).is_ok());
+    fs::write(doc.with_file_name("4242.json"), b"{}").unwrap();
+    assert!(f.s.restore_variants(&[VariantId(4242)]).is_err());
+    assert!(doc.with_file_name("4242.json").is_file());
+}
+
+#[test]
+fn a_session_whose_own_folders_are_links_does_not_open() {
+    for sub in ["Capture", "Selects", "Output", "Trash", ".lt/cache", ".lt"] {
+        let f = fx();
+        let root = f.root.clone();
+        let elsewhere = root.parent().unwrap().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        drop(f.s);
+        let at = root.join(sub);
+        // Keep what was there (the settings, for `.lt`) so only the link differs.
+        fs::rename(&at, elsewhere.join("moved")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("moved"), &at).unwrap();
+        assert!(
+            matches!(
+                Session::open(&root),
+                Err(SessionError::InvalidPath { reason, .. }) if reason.contains("symbolic links")
+            ),
+            "{sub}"
+        );
+    }
+    // The index too.
+    let f = fx();
+    let (root, db) = (f.root.clone(), f.s.db_path());
+    drop(f.s);
+    let moved = root.parent().unwrap().join("moved.ltsession");
+    fs::rename(&db, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &db).unwrap();
+    assert!(matches!(
+        Session::open(&root),
+        Err(SessionError::InvalidPath { .. })
+    ));
+}

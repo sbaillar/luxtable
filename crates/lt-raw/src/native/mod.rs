@@ -232,6 +232,22 @@ impl Blocks {
         }
         let across = w.div_ceil(bw);
         let need = across * h.div_ceil(bh);
+        if tiled {
+            // Tiles are decoded into whole-tile buffers, and a failed
+            // allocation aborts the process: what the tiles claim together
+            // is bounded like the image itself (`guard`).
+            let spp = ifd.uint(src, tag::SAMPLES_PER_PIXEL)?.unwrap_or(1).max(1);
+            let per_byte = if ifd.uint(src, tag::COMPRESSION)? == Some(1) {
+                crate::guard::UNPACKED_PER_BYTE
+            } else {
+                crate::guard::COMPRESSED_PER_BYTE
+            };
+            let claimed = (need as u64)
+                .saturating_mul(bw as u64)
+                .saturating_mul(bh as u64)
+                .saturating_mul(spp.into());
+            crate::guard::check("tiles", claimed, per_byte, src.end())?;
+        }
         let (Some(offs), Some(lens)) = (
             ifd.uints_n(src, offs_tag, MAX_BLOCKS)?,
             ifd.uints_n(src, lens_tag, MAX_BLOCKS)?,

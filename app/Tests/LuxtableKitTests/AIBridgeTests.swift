@@ -73,6 +73,10 @@ private let hardReason = ReasonRecord(kind: "out_of_focus", text: "out of focus"
         m.shotNumber = -1
         #expect(DSAI.seq(m) == nil)
         #expect(DSAI.captureMs(Date(timeIntervalSince1970: 1.2345)) == 1235)
+        // A date from an index someone else wrote never traps the conversion.
+        #expect(DSAI.captureMs(Date(timeIntervalSince1970: 1e300)) == .max)
+        #expect(DSAI.captureMs(Date(timeIntervalSince1970: -1e300)) == .min)
+        #expect(DSAI.captureMs(Date(timeIntervalSince1970: .nan)) == 0)
         let img = MockImageProvider.draw(seed: 3, width: 30, height: 20)!
         let px = DSAI.rgba(img)!
         #expect(px.width == 30 && px.height == 20 && px.bytes.count == 30 * 20 * 4)

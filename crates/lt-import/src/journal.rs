@@ -183,6 +183,9 @@ impl Default for Journal {
     }
 }
 
+/// Largest journal read: far above a card of 100,000 files.
+const JOURNAL_MAX_BYTES: u64 = 256 << 20;
+
 impl Journal {
     /// Load one journal file; `Ok(None)` if it does not exist.
     ///
@@ -194,7 +197,10 @@ impl Journal {
         struct Header {
             version: u32,
         }
-        let bytes = match std::fs::read(path) {
+        // The journal sits in the session folder, which can come from someone
+        // else: only a regular file of a sane size, never through a link (one
+        // to `/dev/zero` would otherwise be read until memory runs out).
+        let bytes = match lt_fsutil::read_regular_capped(path, JOURNAL_MAX_BYTES, false) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(ImportError::io(path, e)),
@@ -491,6 +497,15 @@ mod tests {
         assert!(matches!(Journal::load(&p), Err(ImportError::Journal(_))));
         std::fs::remove_file(&p).unwrap();
         std::fs::create_dir(&p).unwrap();
+        assert!(matches!(Journal::load(&p), Err(ImportError::Io { .. })));
+        // A link is never followed (one to /dev/zero would never end).
+        std::fs::remove_dir(&p).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &p).unwrap();
+        assert!(matches!(Journal::load(&p), Err(ImportError::Io { .. })));
+        let real = t.path().join("elsewhere.json");
+        std::fs::write(&real, br#"{"version":1,"entries":[]}"#).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(&real, &p).unwrap();
         assert!(matches!(Journal::load(&p), Err(ImportError::Io { .. })));
     }
 

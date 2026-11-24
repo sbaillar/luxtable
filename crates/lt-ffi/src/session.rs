@@ -849,6 +849,22 @@ fn store_for(
     DsError,
 > {
     let on_volume = folder.join(IN_PLACE_DIR);
+    // The store is a real folder inside this one. A `.lt` that is a link (a
+    // folder from someone else can ship one) would put the sidecars and the
+    // index wherever it points.
+    for p in [folder.join(".lt"), on_volume.clone()] {
+        if p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(DsError::Unsupported {
+                message: format!(
+                    "{} is a link to another place; Luxtable keeps a folder's settings in a \
+                     real folder inside it",
+                    p.display()
+                ),
+            });
+        }
+    }
     // Only write to the folder's volume when it may hold the store. A session found
     // there on a volume that can't (card, read-only, network) is left untouched: no
     // migration, no index writes; the store goes to `fallback` instead.
@@ -1226,8 +1242,13 @@ fn read_batch(
     batch
 }
 
+/// Largest metadata cache read: far above the most photos a folder may hold.
+const META_CACHE_MAX_BYTES: u64 = 256 << 20;
+
 fn load_meta_cache(root: &Path) -> HashMap<String, CachedMeta> {
-    fs::read(root.join(META_CACHE))
+    // In the store, which can come with a folder from someone else: a regular
+    // file of a sane size, never through a link. Anything else is no cache.
+    lt_fsutil::read_regular_capped(&root.join(META_CACHE), META_CACHE_MAX_BYTES, false)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -1908,6 +1929,19 @@ pub async fn open_session(
 ) -> Result<Arc<SessionHandle>, DsError> {
     run_job(token, move |_| {
         let mut s = Session::open(Path::new(&dir))?;
+        // A session folder holds its own originals. Settings that point them
+        // at another folder did not come from this app's import (a folder
+        // opened in place is opened through `open_folder_in_place`, which
+        // sets the folder itself): following them would let a folder from
+        // someone else move, trash and restore files anywhere on the Mac.
+        if s.is_external() {
+            return Err(DsError::Unsupported {
+                message: format!(
+                    "{dir} keeps its photos in another folder, which a session folder never \
+                     does. Open the folder that holds the photos instead."
+                ),
+            });
+        }
         s.ensure_builtin_albums()?;
         // originals an import copied but couldn't add are added now.
         let recovered = crate::import::recover_unregistered(&mut s);
@@ -3117,6 +3151,18 @@ mod tests {
         assert_eq!(COUNTED.load(Ordering::SeqCst), 4);
         assert!(v.iter().all(|r| r.meta.is_some()));
         assert_eq!(load_meta_cache(Path::new(&h3.report.store)).len(), 2);
+        // A cache that is a link (the store can come from someone else) is no cache.
+        let linked = tempfile::tempdir().unwrap();
+        fs::create_dir_all(linked.path().join(".lt/cache")).unwrap();
+        for target in [
+            Path::new("/dev/zero"),
+            &Path::new(&h3.report.store).join(META_CACHE),
+        ] {
+            let at = linked.path().join(META_CACHE);
+            let _ = fs::remove_file(&at);
+            std::os::unix::fs::symlink(target, &at).unwrap();
+            assert!(load_meta_cache(linked.path()).is_empty());
+        }
         // A changed file is re-read with fresh metadata once the background
         // pass decides it is a different photo (never hashed, other capture
         // time); an unreadable replacement is listed without metadata.
@@ -4397,6 +4443,60 @@ mod tests {
         assert!(!d.path().join("b").exists());
     }
 
+    /// A session folder from someone else whose settings point its originals
+    /// at one of the user's folders is not opened: opening it would let
+    /// "Move Rejected to Trash" and "Restore to folder" work on that folder.
+    #[test]
+    fn open_session_refuses_originals_redirected_by_the_settings_file() {
+        let d = tempfile::tempdir().unwrap();
+        let theirs = d.path().join("Documents");
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join("a.ARW"), b"the user's own file").unwrap();
+        let root = d.path().join("Received");
+        drop(Session::create(&root, "Received").unwrap());
+        let settings = root.join(".lt/settings/session.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        json["originals"] = serde_json::json!({ "kind": "external", "path": theirs });
+        fs::write(&settings, serde_json::to_vec(&json).unwrap()).unwrap();
+        // What the file says is what the session crate reads.
+        assert_eq!(
+            Session::open(&root).unwrap().external_root(),
+            Some(theirs.as_path())
+        );
+        let e = block_on(open_session(
+            root.to_string_lossy().into_owned(),
+            CancelToken::new(),
+        ));
+        assert!(
+            matches!(&e, Err(DsError::Unsupported { message }) if message.contains("another folder")),
+            "{:?}",
+            e.err()
+        );
+        assert_eq!(fs::read_dir(&theirs).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_folder_whose_store_is_a_link_is_not_opened_in_place() {
+        for linked in [".lt", IN_PLACE_DIR] {
+            let d = folder(&[("a.ARW", b"alpha")]);
+            let elsewhere = tempfile::tempdir().unwrap();
+            let at = d.path().join(linked);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), &at).unwrap();
+            let r = open_in_place(d.path(), None, None, &FAKE, &|| false, &mut |_, _, _| {});
+            assert!(
+                matches!(&r, Err(DsError::Unsupported { message }) if message.contains("is a link")),
+                "{linked}"
+            );
+            assert_eq!(
+                fs::read_dir(elsewhere.path()).unwrap().count(),
+                0,
+                "{linked}"
+            );
+        }
+    }
+
     #[test]
     fn open_session_and_errors() {
         let d = tempfile::tempdir().unwrap();
@@ -5064,10 +5164,15 @@ mod volume_tests {
         block_on(h.clone().delete_smart_folder(id, CancelToken::new())).unwrap();
         assert!(sf(&h).iter().all(|f| f.id != id));
         // open_session also ensures the built-ins.
-        let store = h.root().unwrap();
         drop(h);
-        let plain = block_on(open_session(store, CancelToken::new())).unwrap();
-        assert!(sf(&plain).len() >= 9);
+        let made = d.path().join("Imported");
+        drop(Session::create(&made, "Imported").unwrap());
+        let plain = block_on(open_session(
+            made.to_string_lossy().into_owned(),
+            CancelToken::new(),
+        ))
+        .unwrap();
+        assert_eq!(sf(&plain).iter().filter(|f| f.builtin.is_some()).count(), 8);
     }
 }
 

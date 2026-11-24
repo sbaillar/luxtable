@@ -454,9 +454,23 @@ impl Session {
     /// Open an existing session, validating the index and re-syncing it with
     /// the sidecars (full rebuild if it is missing, corrupt, or outdated).
     pub fn open(dir: &Path) -> Result<Session> {
+        // A session's own folders are real folders. One replaced by a link
+        // (in a folder that came from someone else) would send imports,
+        // exports, sidecars and the Trash wherever it points.
+        for sub in [
+            "Capture",
+            "Selects",
+            "Output",
+            "Trash",
+            SETTINGS_DIR,
+            CACHE_DIR,
+        ] {
+            ensure_no_symlinks(dir, sub)?;
+        }
         // Before anything is opened or created: a session from before the rename moves to `.lt`.
         let legacy = crate::legacy::migrate(dir)?;
         let settings = read_or_recover_settings(dir)?;
+        ensure_no_symlinks(dir, &format!("{}.{DB_EXT}", settings.name))?;
         for sub in ["Capture", "Selects", "Output", "Trash", CACHE_DIR] {
             fs::create_dir_all(dir.join(sub)).at(dir.join(sub))?;
         }
@@ -1163,7 +1177,7 @@ impl Session {
             }
             let path = self.root.join(&loc.sidecar);
             let dest = self.root.join(DELETED_DIR).join(format!("{}.json", v.0));
-            crate::files::run_ops(&[(path, dest)])?;
+            self.run_ops(&[(path, dest)])?;
             tx.execute("DELETE FROM variants WHERE id = ?", [v.0])?;
             tx.commit()?;
         }
@@ -1861,7 +1875,8 @@ fn image_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ImageInfo> {
         // Rows only ever come from validated paths.
         rel_path: RelPath::new(&rel).map_err(|_| rusqlite::Error::InvalidQuery)?,
         hash: FileHash(hash.try_into().map_err(|_| rusqlite::Error::InvalidQuery)?),
-        file_size: r.get::<_, i64>(3)? as u64,
+        // An index from someone else may hold anything: never a wrapped size.
+        file_size: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
         meta: ImageMetaLite {
             capture_time_ms: r.get(4)?,
             camera: r.get(5)?,
