@@ -311,7 +311,7 @@ These are the exact shapes the app is written against. Swift-side protocols alre
 
 ```rust
 #[uniffi::export] impl Engine {
-    async fn open_session(&self, dir: String, token) -> Result<Arc<Session>, DsError>;          // rebuilds the index if stale
+    async fn open_session(&self, dir: String, token) -> Result<Arc<Session>, DsError>;          // rebuilds the index if stale; refuses a session whose settings put its originals in another folder
     async fn create_session(&self, parent: String, name: String, token) -> Result<Arc<Session>, DsError>;
     fn recent_sessions(&self) -> Vec<SessionSummary>;                                            // { id, name, path, photo_count, created_unix }
 }

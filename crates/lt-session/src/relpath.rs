@@ -224,9 +224,25 @@ pub fn original_path(root: &Path, external: Option<&Path>, rel: &str) -> PathBuf
     }
 }
 
-/// Refuse paths that leave the session through a symlink: every existing
-/// component of `rel` below `root` must be a real directory or file.
+/// Whether `rel` can only name something below the directory it is joined to:
+/// not absolute (which would replace that directory in `Path::join`), and
+/// without `.`, `..` or empty components.
+pub(crate) fn stays_below(rel: &str) -> bool {
+    !rel.starts_with('/')
+        && !rel.contains('\0')
+        && rel.split('/').all(|p| !matches!(p, "" | "." | ".."))
+}
+
+/// Refuse paths that leave the session: `rel` must stay below `root`
+/// ([`stays_below`]) and every existing component of it must be a real
+/// directory or file, never a symlink.
 pub(crate) fn ensure_no_symlinks(root: &Path, rel: &str) -> Result<()> {
+    if !stays_below(rel) {
+        return Err(SessionError::InvalidPath {
+            path: rel.to_owned(),
+            reason: "not a path inside the session",
+        });
+    }
     let mut p = root.to_path_buf();
     for part in rel.split('/') {
         p.push(part);
@@ -399,6 +415,27 @@ mod tests {
         assert!(ensure_no_symlinks(&root, "Capture/.lt/settings/a.json").is_err());
         assert!(ensure_no_symlinks(&root, "Capture/.lt/x/a.json").is_ok());
         assert!(ensure_no_symlinks(&root, "Capture/new/deeper").is_ok());
+        // Nor anything that is not a path below the root: `Path::join` would
+        // follow these out of the session without any symlink.
+        let outside = d.path().join("victim.json");
+        std::fs::write(&outside, b"{}").unwrap();
+        for rel in [
+            outside.to_str().unwrap(),
+            "../victim.json",
+            "Capture/../../victim.json",
+            "Capture/missing/../../../victim.json",
+            "Capture//a.json",
+            "./Capture/a.json",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    ensure_no_symlinks(&root, rel),
+                    Err(SessionError::InvalidPath { reason, .. }) if reason.contains("inside the session")
+                ),
+                "{rel:?}"
+            );
+        }
     }
 
     #[test]

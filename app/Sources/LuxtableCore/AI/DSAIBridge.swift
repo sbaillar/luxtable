@@ -35,7 +35,12 @@ public enum DSAI {
         (meta.shotNumber ?? meta.fileSequence).flatMap { $0 >= 0 ? UInt64($0) : nil }
     }
 
-    public static func captureMs(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+    /// Clamped: a date from an index someone else wrote can be anything, and
+    /// converting an out-of-range `Double` traps.
+    public static func captureMs(_ date: Date) -> Int64 {
+        let ms = (date.timeIntervalSince1970 * 1000).rounded()
+        return Int64(exactly: ms) ?? (ms.isNaN ? 0 : (ms > 0 ? .max : .min))
+    }
 
     // MARK: Vision → lt-ai
 

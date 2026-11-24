@@ -803,11 +803,11 @@ public actor RustSessionStore: CurrentSessionPointing, FolderSessionOpening, Use
         let fallback = r.captureTimeMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Date(timeIntervalSince1970: 0)
         var p: Photo
         if let m = r.meta {
-            p = RustRaw.makePhoto(m, url: url, id: PhotoID(r.variantId), fileSize: Int64(r.fileSize), fallbackDate: fallback)
+            p = RustRaw.makePhoto(m, url: url, id: PhotoID(r.variantId), fileSize: Int64(clamping: r.fileSize), fallbackDate: fallback)
         } else {
             p = Photo(id: PhotoID(r.variantId), filename: r.fileName, meta: PhotoMeta(
                 camera: "", lens: "", iso: 0, shutter: 0, aperture: 0, focalLength: 0, captureDate: fallback,
-                pixelWidth: Int(r.width), pixelHeight: Int(r.height), fileSize: Int64(r.fileSize)), url: url)
+                pixelWidth: Int(r.width), pixelHeight: Int(r.height), fileSize: Int64(clamping: r.fileSize)), url: url)
         }
         p.meta.fileSequence = r.fileSequence.map { Int(clamping: $0) }
         if p.meta.pixelWidth == 0 {

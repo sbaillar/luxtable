@@ -348,7 +348,7 @@ impl Session {
             return Ok(None);
         }
         let ops = self.relocation_ops(from, &to, &sidecars, false);
-        if crate::files::run_ops(&ops).is_err() {
+        if self.run_ops(&ops).is_err() {
             return Ok(None);
         }
         Self::record_relocation(tx, image, &to, &sidecars)?;
@@ -599,7 +599,7 @@ impl Session {
                 base: l.raw.clone(),
             });
         }
-        crate::files::run_ops(&ops)?;
+        self.run_ops(&ops)?;
         let (_, err) = self.write_sidecars(writes);
         if let Some(e) = err {
             crate::files::rollback(&ops);
@@ -658,7 +658,7 @@ impl Session {
             .ok_or_else(|| SessionError::OriginalMissing(to.as_str().to_owned()))?;
         let tx = self.write_lock()?;
         let ops = self.relocation_ops(&from, to, &sidecars, false);
-        crate::files::run_ops(&ops)?;
+        self.run_ops(&ops)?;
         let db = Self::record_relocation(&tx, image, to, &sidecars).and_then(|()| {
             record_stat(&tx, image.0, file_stat(stat))?;
             Ok(tx.commit()?)
@@ -699,7 +699,7 @@ impl Session {
             }
             dropped += 1;
         }
-        crate::files::run_ops(&ops)?;
+        self.run_ops(&ops)?;
         for &id in ids {
             tx.execute("DELETE FROM variants WHERE image_id = ?", [id.0])?;
             tx.execute("DELETE FROM images WHERE id = ?", [id.0])?;
@@ -803,10 +803,11 @@ impl Session {
         })?;
         let rel = self.image(image)?.rel_path;
         let to = self.original_path(rel.as_str());
+        self.ensure_inside(&to)?;
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).at(parent)?;
         }
-        crate::files::run_ops(&[(from, to.clone())])?;
+        self.run_ops(&[(from, to.clone())])?;
         if let Some(st) = original_stat(&to) {
             let tx = self.write_lock()?;
             record_stat(&tx, image.0, file_stat(st))?;

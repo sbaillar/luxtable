@@ -47,7 +47,9 @@ public struct SmartCriteria: Equatable, Hashable, Sendable {
     /// `timeZone` (the user's, where they picked it), as ms read as UTC, which is
     /// how lt-session stores capture times.
     public static func wallClockMs(_ d: Date, timeZone: TimeZone = .current) -> Int64 {
-        Int64(((d.timeIntervalSince1970 + Double(timeZone.secondsFromGMT(for: d))) * 1000).rounded())
+        // Clamped, like `DSAI.captureMs`: converting an out-of-range `Double` traps.
+        let ms = ((d.timeIntervalSince1970 + Double(timeZone.secondsFromGMT(for: d))) * 1000).rounded()
+        return Int64(exactly: ms) ?? (ms.isNaN ? 0 : (ms > 0 ? .max : .min))
     }
 
     /// Inverse of `wallClockMs` (for bounds read back from the store).

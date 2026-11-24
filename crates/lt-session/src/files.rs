@@ -88,6 +88,15 @@ pub(crate) fn rollback(done: &[Op]) {
     }
 }
 
+/// `<variant id>.json` or `<variant id>.albums.json`: what `delete_variant`
+/// sets aside in `Trash/.lt/deleted/`.
+fn is_set_aside_name(name: &str) -> bool {
+    let id = name
+        .strip_suffix(".albums.json")
+        .or_else(|| name.strip_suffix(".json"));
+    id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// `name.ext` → `name-2.ext`, `name-3.ext`, ... for collision avoidance.
 fn numbered(file: &str, n: u32) -> String {
     match file.rsplit_once('.') {
@@ -126,6 +135,49 @@ struct Tracked {
 }
 
 impl Session {
+    /// Refuse a path this session must not move, trash or write: one outside
+    /// the session folder (and, for a session over the user's own folder,
+    /// outside that folder), or one reached through a symlink. Paths are
+    /// built from index rows and from what is on disk, and both can come from
+    /// someone else with the folder.
+    pub(crate) fn ensure_inside(&self, path: &Path) -> Result<()> {
+        for root in [Some(self.root.as_path()), self.external_root()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str) {
+                return ensure_no_symlinks(root, rel);
+            }
+        }
+        Err(SessionError::InvalidPath {
+            path: path.display().to_string(),
+            reason: "not a path inside the session",
+        })
+    }
+
+    /// [`run_ops`] after checking both ends of every rename
+    /// ([`Self::ensure_inside`]): nothing is moved when one is refused.
+    pub(crate) fn run_ops(&self, ops: &[Op]) -> Result<()> {
+        for (from, to) in ops {
+            self.ensure_inside(from)?;
+            self.ensure_inside(to)?;
+        }
+        run_ops(ops)
+    }
+
+    /// Hand `paths` to `trasher` after checking each ([`Self::ensure_inside`]).
+    /// The inner `Err` is the trasher's refusal.
+    fn hand_to_trash(
+        &self,
+        trasher: &dyn Trasher,
+        paths: &[PathBuf],
+    ) -> Result<std::result::Result<(), String>> {
+        for p in paths {
+            self.ensure_inside(p)?;
+        }
+        Ok(trasher.trash(paths))
+    }
+
     /// Ordinal and sidecar path of every variant of `image`.
     pub(crate) fn image_sidecars(&self, image: ImageId) -> Result<Vec<(i64, u32, String)>> {
         let mut st = self
@@ -289,7 +341,7 @@ impl Session {
             .iter()
             .flat_map(|(m, sc)| self.relocation_ops(&m.from, &m.to, sc, true))
             .collect();
-        run_ops(&ops)?;
+        self.run_ops(&ops)?;
         let db = plan
             .iter()
             .try_for_each(|(m, sc)| Self::record_relocation(&tx, m.image, &m.to, sc))
@@ -389,7 +441,7 @@ impl Session {
         if ops.is_empty() {
             return Ok(0);
         }
-        run_ops(&ops)?;
+        self.run_ops(&ops)?;
         // The index update takes the lock itself.
         drop(lock);
         if let Err(e) = self.sync_index() {
@@ -465,10 +517,20 @@ impl Session {
             removed += 1;
         }
         if refused.is_none() {
+            // Only what this app sets aside there (`<id>.json`,
+            // `<id>.albums.json`), and never through a link: the folder is
+            // listed, so a planted `deleted -> ~/Documents` would otherwise
+            // send someone's documents to the Trash.
+            ensure_no_symlinks(&self.root, DELETED_DIR)?;
             let deleted = self.root.join(DELETED_DIR);
             if let Ok(rd) = fs::read_dir(&deleted) {
-                let paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-                refused = trasher.trash(&paths).err();
+                let paths: Vec<PathBuf> = rd
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .filter(|e| e.file_name().to_str().is_some_and(is_set_aside_name))
+                    .map(|e| e.path())
+                    .collect();
+                refused = self.hand_to_trash(trasher, &paths)?.err();
             }
         }
         tx.commit()?;
@@ -499,7 +561,7 @@ impl Session {
         let sidecars = self.image_sidecars(id)?;
         paths.extend(sidecars.iter().map(|(_, _, sc)| self.root.join(sc)));
         paths.retain(|p| p.exists());
-        if let Err(e) = trasher.trash(&paths) {
+        if let Err(e) = self.hand_to_trash(trasher, &paths)? {
             return Ok(Err(e));
         }
         tx.execute("DELETE FROM variants WHERE image_id = ?", [id.0])?;
@@ -738,7 +800,7 @@ impl Session {
             };
             let sidecars = self.image_sidecars(img.id)?;
             let ops = self.relocation_ops(&img.rel, &to, &sidecars, false);
-            if !self.destination_free(&to, &sidecars)? || run_ops(&ops).is_err() {
+            if !self.destination_free(&to, &sidecars)? || self.run_ops(&ops).is_err() {
                 tx.execute("UPDATE images SET missing = 1 WHERE id = ?", [img.id.0])?;
                 report.conflicts.push((img.id, to));
                 report.missing.push((img.id, img.rel.clone()));

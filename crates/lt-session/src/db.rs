@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
@@ -280,6 +281,13 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
         "PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;
          PRAGMA trusted_schema=OFF;",
     )?;
+    // The index never has triggers or views of its own. One that came with a
+    // folder from someone else must not run inside our statements
+    // (`trusted_schema=OFF` alone leaves triggers on), nor be written to
+    // through `writable_schema`.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     // SQLite's own `lower()` folds ASCII only; the keyword filter needs Unicode.
     conn.create_scalar_function(
         LOWER_FN,
@@ -315,6 +323,43 @@ enum Checked {
     Corrupt,
 }
 
+/// Whether a sound database file is an index this app wrote. A session is a
+/// folder, and it can come from someone else with its index in it: every
+/// path in the index is later joined to the session root and moved, trashed
+/// or read. An index holding a trigger or view, or a row whose path is not
+/// one inside the session, is treated as damaged: set aside and rebuilt from
+/// the sidecars.
+fn written_by_us(conn: &Connection) -> rusqlite::Result<bool> {
+    let foreign: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type NOT IN ('table', 'index')",
+        [],
+        |r| r.get(0),
+    )?;
+    if foreign > 0 {
+        return Ok(false);
+    }
+    let all = |sql: &str, ok: &dyn Fn(&str) -> bool| -> rusqlite::Result<bool> {
+        let mut st = match conn.prepare(sql) {
+            Ok(st) => st,
+            // No such table or column: not a schema of ours.
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::Unknown) => {
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
+        };
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            if !r.get_ref(0)?.as_str().is_ok_and(ok) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    Ok(all("SELECT rel_path FROM images", &|s| {
+        crate::RelPath::new(s).is_ok()
+    })? && all("SELECT sidecar FROM variants", &crate::relpath::stays_below)?)
+}
+
 fn check(path: &Path) -> rusqlite::Result<Checked> {
     let classify = |e: rusqlite::Error| {
         if is_corruption(&e) {
@@ -334,7 +379,9 @@ fn check(path: &Path) -> rusqlite::Result<Checked> {
         configure(&conn)?;
         let ok: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        Ok((ok == "ok", version))
+        // A newer build's index is not ours to judge (or to move away).
+        let ours = !(2..=INDEX_SCHEMA_VERSION).contains(&version) || written_by_us(&conn)?;
+        Ok((ok == "ok" && ours, version))
     })();
     match checked {
         Ok((true, v)) => Ok(Checked::Ok(conn, v)),
@@ -432,6 +479,31 @@ mod tests {
         assert_eq!(trusted(&c), 0, "reopened");
         let g = crate::global::GlobalIndex::open(&d.path().join("global.db")).unwrap();
         assert_eq!(trusted(&g.conn), 0, "global index");
+    }
+
+    #[test]
+    fn triggers_and_views_in_the_file_never_run() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.db");
+        let plain = Connection::open(&p).unwrap();
+        plain
+            .execute_batch(
+                "CREATE TABLE t(x); INSERT INTO t VALUES (1);
+                 CREATE TRIGGER keep BEFORE DELETE ON t BEGIN SELECT RAISE(IGNORE); END;
+                 CREATE VIEW v AS SELECT x FROM t;",
+            )
+            .unwrap();
+        assert_eq!(plain.execute("DELETE FROM t", []).unwrap(), 0, "it works");
+        drop(plain);
+        let c = Connection::open(&p).unwrap();
+        configure(&c).unwrap();
+        assert!(c.prepare("SELECT x FROM v").is_err());
+        assert_eq!(c.execute("DELETE FROM t", []).unwrap(), 1);
+        // Nor can the schema be edited behind SQLite's back.
+        assert!(
+            c.execute_batch("PRAGMA writable_schema=ON; DELETE FROM sqlite_master;")
+                .is_err()
+        );
     }
 
     #[test]
