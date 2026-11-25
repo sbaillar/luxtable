@@ -20,8 +20,8 @@
 //! Safety properties:
 //! - Nothing is ever written outside a served session's root, and pushed
 //!   originals are placed without replacing anything.
-//! - A device is read-only until write access is granted; a revoked device is
-//!   refused on its next request.
+//! - A device is read-only until write access is granted; a revoked device's
+//!   connections are closed and its next request refused.
 //! - The server binds only when asked to ([`server::Server::start`]); the app
 //!   starts it from Settings and stops it when it quits.
 

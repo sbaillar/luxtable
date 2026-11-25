@@ -807,7 +807,11 @@ fn revoking_a_device_takes_effect_on_its_next_request() {
     let store = lt_remote::DeviceStore::new(&m.state);
     assert!(store.revoke(&id.fingerprint().to_hex()).unwrap());
     let e = c.sessions().unwrap_err();
-    assert_eq!(e.code(), Some(ErrorCode::Unpaired));
+    // Refused, or already closed by the sweeper.
+    assert!(
+        e.code() == Some(ErrorCode::Unpaired) || matches!(e, RemoteError::Io(_)),
+        "{e:?}"
+    );
     assert!(reconnect(&m, &id).is_err(), "and can't reconnect");
 }
 
@@ -968,15 +972,25 @@ fn unpaired_connections_are_capped_and_closed_with_the_pairing_window() {
 #[test]
 fn authenticated_connections_are_capped() {
     let m = mac();
+    let per = lt_remote::server::MAX_CONNECTIONS_PER_DEVICE;
     let (id, first) = paired(&m, "iPad");
-    let mut more: Vec<Client> = (1..lt_remote::server::MAX_CONNECTIONS)
-        .map(|_| reconnect(&m, &id).unwrap())
-        .collect();
+    let mut more: Vec<Client> = (1..per).map(|_| reconnect(&m, &id).unwrap()).collect();
+    assert!(wait(|| m.server.status().connections as usize == per));
+    assert!(
+        reconnect(&m, &id).is_err(),
+        "one device can't take every slot"
+    );
+    // Another device still gets in, up to the total.
+    let (other, _other_first) = paired(&m, "iPad 2");
+    let _others: Vec<Client> = (1..per).map(|_| reconnect(&m, &other).unwrap()).collect();
     assert!(wait(|| m.server.status().connections == 8));
-    assert!(reconnect(&m, &id).is_err(), "a ninth is closed");
+    let (third, pairing) = paired(&m, "iPad 3");
+    drop(pairing);
+    assert!(wait(|| m.server.status().connections == 8));
+    assert!(reconnect(&m, &third).is_err(), "a ninth is closed");
     drop(first);
     assert!(wait(|| m.server.status().connections == 7));
-    let mut ninth = reconnect(&m, &id).unwrap();
+    let mut ninth = reconnect(&m, &third).unwrap();
     assert_eq!(ninth.sessions().unwrap().len(), 1);
     assert_eq!(more[0].sessions().unwrap().len(), 1);
 }
@@ -1087,6 +1101,16 @@ type Raw = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
 /// A TLS connection with a fresh, unpaired key (let in only while pairing is
 /// open) that has said hello.
 fn stranger(a: SocketAddr) -> io::Result<Raw> {
+    let (cfg, _) = fresh_key();
+    match raw_hello(cfg, a)? {
+        (tls, lt_remote::wire::Response::Welcome { paired: false, .. }) => Ok(tls),
+        (_, r) => Err(io::Error::other(format!("{r:?}"))),
+    }
+}
+
+/// A client config with a fresh key that accepts any Mac key, and the key's
+/// fingerprint.
+fn fresh_key() -> (Arc<rustls::ClientConfig>, lt_remote::Fingerprint) {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["x".to_owned()])
         .unwrap()
@@ -1106,14 +1130,22 @@ fn stranger(a: SocketAddr) -> io::Result<Raw> {
         )
         .unwrap(),
     );
+    let fp = lt_remote::Fingerprint::of_cert(cert.der()).unwrap();
+    (cfg, fp)
+}
+
+/// A raw TLS connection that has said hello, and the Mac's answer: the test
+/// decides what it sends next and whether it reads.
+fn raw_hello(
+    cfg: Arc<rustls::ClientConfig>,
+    a: SocketAddr,
+) -> io::Result<(Raw, lt_remote::wire::Response)> {
     let sock = std::net::TcpStream::connect(a)?;
     sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let name = rustls::pki_types::ServerName::try_from("luxtable").unwrap();
     let mut tls = rustls::StreamOwned::new(rustls::ClientConnection::new(cfg, name).unwrap(), sock);
-    match call(&mut tls, &hello())? {
-        lt_remote::wire::Response::Welcome { paired: false, .. } => Ok(tls),
-        r => Err(io::Error::other(format!("{r:?}"))),
-    }
+    let welcome = call(&mut tls, &hello())?;
+    Ok((tls, welcome))
 }
 
 fn hello() -> lt_remote::wire::Request {
@@ -1472,4 +1504,137 @@ fn sidecars_of_photos_not_in_the_session_are_not_served() {
         )
         .unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::NotFound));
+}
+
+#[test]
+fn revoking_a_device_closes_its_connections() {
+    let m = mac();
+    let (id, _first) = paired(&m, "iPad");
+    let _second = reconnect(&m, &id).unwrap();
+    assert!(wait(|| m.server.status().connections == 2));
+    assert!(
+        m.server
+            .devices()
+            .revoke(&id.fingerprint().to_hex())
+            .unwrap()
+    );
+    // Without a request from it: a connection that only reads is closed too.
+    assert!(wait(|| m.server.status().connections == 0));
+}
+
+#[test]
+fn a_session_no_longer_served_is_refused_on_a_live_connection() {
+    let m = mac();
+    let (_id, mut c) = paired(&m, "iPad");
+    let file = FileRef::Original {
+        rel: "Capture/B.ARW".into(),
+    };
+    let (size, h) = c.stat(&m.id, &file).unwrap();
+    m.server.set_sessions(Vec::new());
+    // Even for a file this connection already looked up.
+    assert_eq!(
+        c.stat(&m.id, &file).unwrap_err().code(),
+        Some(ErrorCode::NotFound)
+    );
+    let read = lt_remote::wire::Request::Read {
+        session: m.id.clone(),
+        file,
+        hash: h.to_hex(),
+        offset: 0,
+        len: size as u32,
+    };
+    assert_eq!(
+        c.call(&read, &[]).unwrap_err().code(),
+        Some(ErrorCode::NotFound)
+    );
+}
+
+#[test]
+fn an_unfinished_push_cant_grow_past_the_devices_allowance() {
+    use lt_remote::wire::{Request, Response};
+    let m = mac();
+    let (id, c) = paired(&m, "Test iPad");
+    drop(c);
+    grant(&m, &id);
+    let mut c = reconnect(&m, &id).unwrap();
+    let data = bytes(3, 100);
+    let chunk = |offset: u64| Request::PushChunk {
+        session: m.id.clone(),
+        name: "BIG.ARW".into(),
+        size: data.len() as u64,
+        hash: hash(&data).to_hex(),
+        offset,
+    };
+    // A push starts with one byte while there is room...
+    let (r, _) = c.call(&chunk(0), &data[..1]).unwrap();
+    assert!(matches!(r, Response::PushState { have: 1 }), "{r:?}");
+    // ...and the device's other unfinished pushes then use up the allowance.
+    let dir = m.session.join("Capture/From Test iPad");
+    fs::File::create(dir.join(".0000000000000000.partial"))
+        .unwrap()
+        .set_len(lt_remote::server::MAX_PARTIAL_BYTES)
+        .unwrap();
+    let e = c.call(&chunk(1), &data[1..]).unwrap_err();
+    assert!(e.to_string().contains("unfinished transfers"), "{e}");
+    let inc = Incoming::in_dir(&dir, data.len() as u64, hash(&data));
+    assert_eq!(inc.have().unwrap(), 1, "nothing more was written");
+}
+
+#[test]
+fn a_device_is_listed_before_its_pairing_window_closes() {
+    let m = mac();
+    let t = m.server.begin_pairing();
+    let id = Identity::generate().unwrap();
+    let mut c = Client::connect(addr(&m), &id, Pin::AnyForPairing, "iPad").unwrap();
+    std::thread::scope(|s| {
+        // What Settings polls: a window that closed with nobody new paired
+        // was closed by wrong codes.
+        let listed = s.spawn(|| {
+            while m.server.pairing_open() {
+                std::thread::yield_now();
+            }
+            m.server.devices().list().unwrap().len()
+        });
+        c.pair(&t.code, Secret::Code).unwrap();
+        assert_eq!(listed.join().unwrap(), 1);
+    });
+}
+
+#[test]
+fn a_reply_must_be_taken_within_its_deadline() {
+    use lt_remote::wire::{Request, Response};
+    let m = mac_cfg(|c| c.reply_deadline = std::time::Duration::from_millis(300));
+    let (cfg, fp) = fresh_key();
+    m.server
+        .devices()
+        .add(lt_remote::Device {
+            fingerprint: fp.to_hex(),
+            name: "Slow iPad".into(),
+            paired_ms: 0,
+            write: false,
+        })
+        .unwrap();
+    let (mut tls, welcome) = raw_hello(cfg, addr(&m)).unwrap();
+    assert!(
+        matches!(welcome, Response::Welcome { paired: true, .. }),
+        "{welcome:?}"
+    );
+    // More chunks than the socket buffers hold, asked for and never read.
+    let read = Request::Read {
+        session: m.id.clone(),
+        file: FileRef::Original {
+            rel: "Capture/A.ARW".into(),
+        },
+        hash: hash(&bytes(1, 2 * CHUNK + 12_345)).to_hex(),
+        offset: 0,
+        len: CHUNK as u32,
+    };
+    for _ in 0..8 {
+        lt_remote::wire::send(&mut tls, &read, &[]).unwrap();
+    }
+    assert_eq!(m.server.status().connections, 1);
+    assert!(
+        wait(|| m.server.status().connections == 0),
+        "closed, though it never went idle"
+    );
 }

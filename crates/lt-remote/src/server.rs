@@ -31,6 +31,9 @@ use crate::{RemoteError, Result, tls};
 
 /// Connections past the TLS handshake served at once; more are closed.
 pub const MAX_CONNECTIONS: usize = 8;
+/// Of those, the most one paired device may hold: one device can't take
+/// every slot from the others.
+pub const MAX_CONNECTIONS_PER_DEVICE: usize = 4;
 /// Handshakes in progress at once, and from one address (an IPv6 /64 counts
 /// as one, see [`crate::net::prefix`]): kept apart from the authenticated
 /// slots so silent sockets can't lock a paired device out.
@@ -55,6 +58,9 @@ const EVICT_PER_SEC: f64 = 2.0;
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 /// A connection without a complete request for this long is closed.
 pub const IDLE: Duration = Duration::from_secs(120);
+/// A reply (at most a chunk) must be taken within this, however slowly the
+/// device reads it.
+pub const REPLY_DEADLINE: Duration = Duration::from_secs(300);
 /// Largest original a device may push.
 pub const MAX_PUSH_BYTES: u64 = 4 << 30;
 /// A pushed file's `.partial` untouched this long was abandoned (removed when
@@ -217,6 +223,8 @@ pub struct ServerConfig {
     pub idle: Duration,
     /// [`UNPAIRED_DEADLINE`]; tests shorten it.
     pub unpaired_deadline: Duration,
+    /// [`REPLY_DEADLINE`]; tests shorten it.
+    pub reply_deadline: Duration,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -241,6 +249,7 @@ impl ServerConfig {
             handshake_deadline: HANDSHAKE_DEADLINE,
             idle: IDLE,
             unpaired_deadline: UNPAIRED_DEADLINE,
+            reply_deadline: REPLY_DEADLINE,
         }
     }
 }
@@ -279,6 +288,11 @@ struct Slot {
     since: Instant,
     /// A request is being handled: the idle sweep leaves it alone.
     busy: bool,
+    /// When the reply being sent was started.
+    replying: Option<Instant>,
+    /// The paired device's key fingerprint (hex), once it is in the device
+    /// list: its connections are counted, and closed when it is revoked.
+    device: Option<String>,
 }
 
 /// Removes a connection's slot when its thread ends, however it ends.
@@ -307,6 +321,7 @@ struct Shared {
     handshake_deadline: Duration,
     idle: Duration,
     unpaired_deadline: Duration,
+    reply_deadline: Duration,
     stop: AtomicBool,
     conns: Mutex<HashMap<u64, Slot>>,
     last_refused_log: Mutex<Option<Instant>>,
@@ -372,6 +387,7 @@ impl Server {
             handshake_deadline: cfg.handshake_deadline,
             idle: cfg.idle,
             unpaired_deadline: cfg.unpaired_deadline,
+            reply_deadline: cfg.reply_deadline,
             stop: AtomicBool::new(false),
             conns: Mutex::new(HashMap::new()),
             last_refused_log: Mutex::new(None),
@@ -502,15 +518,32 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
 /// Enforce the deadlines: a handshake must finish within
 /// [`HANDSHAKE_DEADLINE`], an unpaired connection lasts only as long as the
 /// pairing window and at most [`UNPAIRED_DEADLINE`], and a paired one must
-/// make a request within [`IDLE`]. Absolute, so trickled bytes don't extend
-/// them.
+/// make a request within [`IDLE`] and take each reply within
+/// [`REPLY_DEADLINE`]. Absolute, so trickled bytes don't extend them.
+/// A revoked device's connections are closed here too, whatever they are
+/// doing (a list that can't be read counts as nobody paired).
 fn sweep(shared: &Shared) {
     let pairing = lock(&shared.window).as_ref().is_some_and(Window::is_open);
-    for c in lock(&shared.conns).values() {
+    let conns = lock(&shared.conns);
+    let paired = if conns.values().any(|c| c.device.is_some()) {
+        shared.devices.list().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for c in conns.values() {
+        let revoked = c
+            .device
+            .as_ref()
+            .is_some_and(|fp| !paired.iter().any(|d| d.fingerprint == *fp));
         let expired = match c.stage {
             Stage::Handshake => c.since.elapsed() > shared.handshake_deadline,
             Stage::Unpaired => !pairing || c.since.elapsed() > shared.unpaired_deadline,
-            Stage::Paired => !c.busy && c.since.elapsed() > shared.idle,
+            Stage::Paired => {
+                revoked
+                    || (!c.busy && c.since.elapsed() > shared.idle)
+                    || c.replying
+                        .is_some_and(|t| t.elapsed() > shared.reply_deadline)
+            }
         };
         if expired {
             let _ = c.sock.shutdown(Shutdown::Both);
@@ -561,6 +594,8 @@ fn admit(shared: &Arc<Shared>, sock: TcpStream, peer: SocketAddr) {
                     stage: Stage::Handshake,
                     since: Instant::now(),
                     busy: false,
+                    replying: None,
+                    device: None,
                 },
             );
             Some(victim.is_some())
@@ -611,25 +646,8 @@ fn serve(shared: &Arc<Shared>, sock: TcpStream, id: u64) -> Result<()> {
     } else {
         Stage::Unpaired
     };
-    {
-        let mut conns = lock(&shared.conns);
-        let Some(ip) = conns.get(&id).map(|c| c.ip) else {
-            return Ok(()); // stopped meanwhile
-        };
-        let (cap, per_ip) = if stage == Stage::Paired {
-            (MAX_CONNECTIONS, MAX_CONNECTIONS)
-        } else {
-            (MAX_UNPAIRED, MAX_UNPAIRED_PER_IP)
-        };
-        let same = conns.values().filter(|c| c.stage == stage);
-        if same.clone().count() >= cap || same.filter(|c| c.ip == ip).count() >= per_ip {
-            return Err(RemoteError::Protocol("too many connections".into()));
-        }
-        let Some(slot) = conns.get_mut(&id) else {
-            return Ok(());
-        };
-        slot.stage = stage;
-        slot.since = Instant::now();
+    if !seat(shared, id, stage, &peer)? {
+        return Ok(()); // stopped meanwhile
     }
     tls.sock.set_read_timeout(Some(shared.idle))?;
     tls.sock.set_write_timeout(Some(shared.idle))?;
@@ -666,6 +684,9 @@ fn serve(shared: &Arc<Shared>, sock: TcpStream, id: u64) -> Result<()> {
             let _ = tls.sock.shutdown(Shutdown::Both);
             return Ok(());
         }
+        if let Some(slot) = lock(&shared.conns).get_mut(&id) {
+            slot.replying = Some(Instant::now());
+        }
         if let Err(e) = wire::send(&mut tls, &reply.response, &reply.body) {
             if e.kind() != io::ErrorKind::InvalidData {
                 return Err(e.into());
@@ -682,6 +703,7 @@ fn serve(shared: &Arc<Shared>, sock: TcpStream, id: u64) -> Result<()> {
                 slot.since = Instant::now();
             }
             slot.busy = false;
+            slot.replying = None;
         }
         if reply.close {
             break;
@@ -690,6 +712,37 @@ fn serve(shared: &Arc<Shared>, sock: TcpStream, id: u64) -> Result<()> {
     tls.conn.send_close_notify();
     let _ = tls.flush();
     Ok(())
+}
+
+/// Give connection `id`, past its handshake, a slot of its stage, within the
+/// limits: of the stage, of its address, and for a paired device of its own
+/// connections. `false`: its slot is gone (the server stopped meanwhile).
+fn seat(shared: &Shared, id: u64, stage: Stage, peer: &Fingerprint) -> Result<bool> {
+    let mut conns = lock(&shared.conns);
+    let Some(ip) = conns.get(&id).map(|c| c.ip) else {
+        return Ok(false);
+    };
+    let (cap, per_ip) = if stage == Stage::Paired {
+        (MAX_CONNECTIONS, MAX_CONNECTIONS)
+    } else {
+        (MAX_UNPAIRED, MAX_UNPAIRED_PER_IP)
+    };
+    let same = conns.values().filter(|c| c.stage == stage);
+    let device = (stage == Stage::Paired).then(|| peer.to_hex());
+    let held = conns.values().filter(|c| c.device == device).count();
+    if same.clone().count() >= cap
+        || same.filter(|c| c.ip == ip).count() >= per_ip
+        || (device.is_some() && held >= MAX_CONNECTIONS_PER_DEVICE)
+    {
+        return Err(RemoteError::Protocol("too many connections".into()));
+    }
+    let Some(slot) = conns.get_mut(&id) else {
+        return Ok(false);
+    };
+    slot.stage = stage;
+    slot.since = Instant::now();
+    slot.device = device;
+    Ok(true)
 }
 
 struct Reply {
@@ -1015,15 +1068,23 @@ impl Conn {
         if let Some(slot) = lock(&self.shared.conns).get_mut(&self.id) {
             slot.stage = Stage::Paired;
         }
-        *w = None;
-        drop(w);
+        // The device is listed before the window closes: a window that closed
+        // with no new device was closed by wrong codes (Settings says so).
         let name = self.name.clone().unwrap_or_default();
-        self.shared.devices.add(Device {
-            fingerprint: self.peer.to_hex(),
+        let fingerprint = self.peer.to_hex();
+        let added = self.shared.devices.add(Device {
+            fingerprint: fingerprint.clone(),
             name: name.clone(),
             paired_ms: pairing::now_ms(),
             write: false,
-        })?;
+        });
+        *w = None;
+        drop(w);
+        added?;
+        // Listed: from here the sweeper closes the connection on a revoke.
+        if let Some(slot) = lock(&self.shared.conns).get_mut(&self.id) {
+            slot.device = Some(fingerprint);
+        }
         tracing::info!(device = %name, "link: paired");
         Ok(Reply::ok(Response::Paired {
             confirm: pairing::confirm(&key, "server", &self.peer, &server),
@@ -1187,6 +1248,9 @@ impl Conn {
 
     /// Resolve a file of a served photo, hashing it once per change.
     fn current(&mut self, id: &str, file: &FileRef) -> std::result::Result<Current, Fail> {
+        // Before the memo: a session no longer served is refused, files
+        // this connection already looked up included.
+        self.root(id)?;
         let key = (id.to_owned(), file.clone());
         if let Some(c) = self.memo.get(&key)
             && stat_stamp(&c.path).ok() == Some(c.stamp)
@@ -1314,7 +1378,10 @@ impl Conn {
         let Some((offset, data)) = chunk else {
             return Ok(Reply::ok(Response::PushState { have: inc.have()? }));
         };
-        if !inc.partial.exists() && partial_bytes(&dir) + size > MAX_PARTIAL_BYTES {
+        // Checked for every chunk, against what the other partials hold now:
+        // a push started small can't grow once the allowance is used up.
+        let have = inc.have()?;
+        if partial_bytes(&dir).saturating_sub(have) + size > MAX_PARTIAL_BYTES {
             return Err(fail(
                 ErrorCode::BadRequest,
                 "too many unfinished transfers from this device; finish or wait for them first",
