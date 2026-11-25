@@ -2637,7 +2637,6 @@
 "The sessions you have opened (File ▸ Open Recent), as one" = "你打开过的会话（“文件”▸“打开最近使用”），合为一体";
 "The share menu couldn't open. Show the Luxtable window and try again." = "无法打开共享菜单。请显示 Luxtable 窗口，然后重试。";
 "The sign-in couldn't be removed from your Keychain." = "无法从你的钥匙串中移除登录信息。";
-"The signature of “%@” couldn’t be read." = "无法读取“%@”的签名。";
 "The speech model can't read this microphone's audio." = "语音模型无法读取此麦克风的音频。";
 "The target didn't respond. It may be a slow or offline network share; syncs wait until it answers." = "目标没有响应。它可能是较慢或已离线的网络共享；同步会等待它响应。";
 "The test didn't finish: %@" = "测试未完成：%@";
@@ -3175,7 +3174,6 @@
 "“%@” isn't at %@ any more (moved, deleted, or its drive isn't connected). Use Locate Folder… to point to it." = "“%@”已不在 %@（已移动、已删除，或其驱动器未连接）。请使用“定位文件夹…”指向它。";
 "“%@” isn't mounted right now. Syncs wait until it is." = "“%@”当前未装载。同步会等待它装载。";
 "“%@” isn't open." = "“%@”未打开。";
-"“%@” isn’t an app Luxtable can check." = "“%@”不是 Luxtable 可以检查的 App。";
 "“%@” linked to %@; %lld photos still missing" = "“%@”已链接到 %@；仍有 %lld 张照片缺失";
 "“%@” moved from %@." = "“%@”已从%@移来。";
 "“%@” not applied — say it again" = "未应用“%@”——请再说一遍";

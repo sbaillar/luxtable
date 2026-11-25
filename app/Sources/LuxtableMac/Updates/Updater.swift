@@ -7,8 +7,14 @@ import Observation
 /// quits, reopening it where the user was (`ResumeState`) after Download & Restart.
 ///
 /// The running bundle is never touched while the app runs: a verified copy waits in
-/// `<support>/Updates/Ready`, and a small relauncher swaps it in once the app has exited,
-/// keeping the old one as `<support>/Previous Version` (exactly one, replaced each time).
+/// `<support>/Updates/Ready`, and a small relauncher checks it again and swaps it in once the
+/// app has exited, keeping the old one as `<support>/Previous Version` (exactly one, replaced
+/// each time).
+///
+/// What makes a download trusted is its code signature by a release signer
+/// (`ReleaseSigners`). GitHub's digest only says the file arrived whole: it comes from the
+/// same place as the file. So the zip is unpacked into a folder only this user can open, and
+/// nothing in the unpacked copy is read as a bundle, loaded or run before that check passes.
 @MainActor @Observable
 public final class Updater {
     public enum State: Equatable, Sendable {
@@ -80,6 +86,8 @@ public final class Updater {
     @ObservationIgnored let feed: any ReleaseFetching
     @ObservationIgnored let downloader: any ModelDownloader
     @ObservationIgnored let tools: UpdateTools
+    /// Who may have signed an update (`ReleaseSigners.accepted`).
+    @ObservationIgnored let signers: [UpdateSigner]
     /// `<support>/Updates`: downloads in flight and the verified update.
     @ObservationIgnored let root: URL
     /// Where the replaced app goes: `<support>/Previous Version/<name>.app`.
@@ -119,13 +127,15 @@ public final class Updater {
 
     public init(host: Host?, defaults: UserDefaults, support: URL = AppPaths.support,
                 feed: (any ReleaseFetching)? = nil, downloader: any ModelDownloader = URLSessionModelDownloader(),
-                tools: UpdateTools = .live, resumeStore: ResumeStore? = nil,
+                tools: UpdateTools = .live, signers: [UpdateSigner] = ReleaseSigners.accepted,
+                resumeStore: ResumeStore? = nil,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.host = host
         self.defaults = defaults
         self.feed = feed ?? GitHubReleaseFetcher(version: host?.version.description ?? "0")
         self.downloader = downloader
         self.tools = tools
+        self.signers = signers
         self.now = now
         self.resumeStore = resumeStore ?? ResumeStore(url: support.appendingPathComponent("resume.json"))
         root = support.appendingPathComponent("Updates", isDirectory: true)
@@ -385,13 +395,16 @@ public final class Updater {
     }
 
     /// The app is terminating for sure: with a verified update, keep where the user is and
-    /// start the relauncher that swaps the bundles once this process has exited.
+    /// start the relauncher that checks the update again and swaps the bundles once this
+    /// process has exited.
     public func applicationWillTerminate(pid: Int32 = ProcessInfo.processInfo.processIdentifier) {
         guard case .ready(let r) = state, let host, let app = readyApp, let backup, canReplace else { return }
         do {
             try resumeStore.save(resumeState(r.version.description, r.notes))
             try tools.spawn(UpdateTools.relauncher, [String(pid), host.bundle.path, app.path, backup.path,
-                                                     relaunchRequested ? "1" : "0", "/usr/bin/open"])
+                                                     relaunchRequested ? "1" : "0", "/usr/bin/open",
+                                                     ReleaseSigners.requirement(identifier: host.identifier, signers: signers),
+                                                     r.version.description])
         } catch {
             try? FileManager.default.removeItem(at: resumeStore.url) // no install: no "Updated to"
         }
@@ -402,6 +415,8 @@ public final class Updater {
     private func fetch(_ r: UpdateRelease, host: Host) async throws -> URL {
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        // The download, the unpacked copy and the verified one: this user's only.
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
         let staging = root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
@@ -421,7 +436,8 @@ public final class Updater {
         }
         try Task.checkCancellation()
         state = .verifying(r)
-        let app = try await Self.verify(zip: zip, in: staging, release: r, identifier: host.identifier, running: host.bundle,
+        let app = try await Self.verify(zip: zip, in: staging, release: r, identifier: host.identifier,
+                                        requirement: ReleaseSigners.requirement(identifier: host.identifier, signers: signers),
                                         tools: tools)
         try Task.checkCancellation()
         let ready = root.appendingPathComponent("Ready", isDirectory: true)
@@ -432,11 +448,11 @@ public final class Updater {
         return dest
     }
 
-    /// Unpacks the checked zip and checks the app in it: exactly one app, this app's bundle
-    /// identifier, the release's version, a valid signature by the signer of the `running`
-    /// app (`CodeSigner.accepts`). Returns the app.
+    /// Unpacks the checked zip and checks the app in it: exactly one app, a valid signature
+    /// that satisfies `requirement` (this app, signed by a release signer), then, from its now
+    /// trusted Info.plist, this app's bundle identifier and the release's version. Returns the app.
     nonisolated static func verify(zip: URL, in staging: URL, release r: UpdateRelease, identifier: String,
-                                   running: URL, tools: UpdateTools) async throws -> URL {
+                                   requirement: String, tools: UpdateTools) async throws -> URL {
         let fm = FileManager.default
         let size = (try? fm.attributesOfItem(atPath: zip.path)[.size] as? NSNumber)?.int64Value
         guard size == r.asset.size else { throw UpdateError(String(localized: "The download isn’t the expected size. Nothing was installed.")) }
@@ -445,6 +461,10 @@ public final class Updater {
         let apps = ((try? fm.contentsOfDirectory(atPath: unpacked.path)) ?? []).filter { $0.hasSuffix(".app") }
         guard apps.count == 1, let name = apps.first else { throw UpdateError(String(localized: "The download doesn’t contain Luxtable.")) }
         let app = unpacked.appendingPathComponent(name, isDirectory: true)
+        try await tools.verifySignature(app)
+        guard try await tools.satisfies(app, requirement) else {
+            throw UpdateError(String(localized: "The download isn’t signed the way this copy of Luxtable is. Nothing was installed."))
+        }
         let plist = (try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")))
             .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] } ?? [:]
         let id = plist["CFBundleIdentifier"] as? String ?? ""
@@ -452,10 +472,6 @@ public final class Updater {
         let version = plist["CFBundleShortVersionString"] as? String ?? ""
         guard version == r.version.description else {
             throw UpdateError(String(localized: "The download is version “\(version)”, not \(r.version.description). Nothing was installed."))
-        }
-        try await tools.verifySignature(app)
-        guard try tools.signer(running).accepts(try tools.signer(app)) else {
-            throw UpdateError(String(localized: "The download isn’t signed the way this copy of Luxtable is. Nothing was installed."))
         }
         return app
     }

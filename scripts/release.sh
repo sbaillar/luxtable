@@ -10,7 +10,9 @@
 #   (patch after a beta releases it: 0.1.19-beta.2 → 0.1.19)
 #
 # notes.md is the release's body: a "## What's new" section of bullets (shown in the app),
-# then "## Install". Publishing needs `gh` signed in to GitHub.
+# then "## Install". Publishing needs `gh` signed in to GitHub, and the keychain identity of
+# the release signer installed copies accept updates from (scripts/release-signer.sh): a
+# build signed by anything else, ad hoc included, is not published.
 #
 # Re-runnable: if the push fails (network, hook, rejected), the release commit and tag stay
 # local; run the script again and it pushes that same release instead of bumping again. If
@@ -32,7 +34,12 @@ grep -q "^## What's new" "$notes" || { echo "release: $notes has no '## What's n
 notes="$(cd "$(dirname "$notes")" && pwd)/$(basename "$notes")"
 { command -v gh >/dev/null && gh auth status >/dev/null 2>&1; } || { echo "release: gh is not signed in (gh auth login)" >&2; exit 1; }
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "release: run on main" >&2; exit 1; }
-git diff --quiet && git diff --cached --quiet || { echo "release: commit or stash changes first" >&2; exit 1; }
+# Untracked files count too: the build takes sources, plug-ins and resources by folder,
+# tracked or not. (The notes file itself may lie in the tree.)
+changes="$(git status --porcelain | { /usr/bin/grep -vxF "?? ${notes#"$PWD"/}" || true; })"
+[ -z "$changes" ] || { printf 'release: commit, stash or remove these first (untracked files too):\n%s\n' "$changes" >&2; exit 1; }
+# Before anything is tagged or pushed: the identity that signs releases is there and valid.
+scripts/release-signer.sh identity >/dev/null
 
 old="$(/usr/bin/sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [[ "$old" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] \
@@ -47,17 +54,20 @@ push() {
   echo "released v$1"
 }
 
-# Build the app at the tag, check it is that version and validly signed, and publish it with
-# the notes (a beta as a pre-release). The zip is what the in-app updater downloads; the disk
-# image is the drag-to-Applications installer people download by hand.
+# Build the app at the tag from an empty bundle (nothing an earlier build or anything else
+# left in dist/Luxtable.app is signed into it), check it is that version and signed by the
+# release signer, and publish it with the notes (a beta as a pre-release). The zip is what the
+# in-app updater downloads; the disk image is the drag-to-Applications installer people
+# download by hand.
 publish() {
   local zip="dist/Luxtable-$1-macos-arm64.zip" dmg="dist/Luxtable-$1-macos-arm64.dmg" pre=()
   [[ "$1" == *-beta.* ]] && pre=(--prerelease)
+  /bin/rm -rf dist/Luxtable.app
   scripts/build-app.sh
   local built
   built="$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" dist/Luxtable.app/Contents/Info.plist)"
   [ "$built" = "$1" ] || { echo "release: built app is $built, not $1" >&2; exit 1; }
-  codesign --verify --deep --strict dist/Luxtable.app
+  scripts/release-signer.sh check dist/Luxtable.app
   rm -f "$zip"
   ditto -c -k --keepParent dist/Luxtable.app "$zip"
   scripts/make-dmg.sh dist/Luxtable.app "$dmg"
@@ -116,6 +126,12 @@ new="$major.$minor.$patch$suffix"
 /usr/bin/sed -i '' "s/^version = \"$old\"/version = \"$new\"/" Cargo.toml
 cargo update --workspace --offline --quiet
 git commit -q -am "Release v$new"
-git tag -a "v$new" -m "Luxtable v$new"
+# Signed when git has a signing key (`git tag -v` then shows who tagged), annotated otherwise.
+tag_mode=-a
+[ -z "$(git config --get user.signingkey || true)" ] || tag_mode=-s
+git tag "$tag_mode" "v$new" -m "Luxtable v$new" || {
+  echo "release: tagging failed. The release commit is made but nothing is pushed: fix the cause, then git reset --hard HEAD~1 and run scripts/release.sh again." >&2
+  exit 1
+}
 push "$new"
 publish "$new"

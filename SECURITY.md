@@ -17,3 +17,15 @@ Luxtable reads untrusted files and manages irreplaceable ones, so these matter m
 - **Network use:** model downloads (each file is pinned by SHA-256) and the optional services you turn on yourself.
 
 Supported versions: the latest release only.
+
+## Checking that a copy is Luxtable's
+
+Releases are signed with Luxtable's own certificate, not one issued by Apple. Its SHA-256 fingerprint is `a512eba88e762e5532b0f8a3a2421b01167ef5b1131b56d704c2ce06b3ae536b` (SHA-1 `3c35503f1b6808598f63c7213ad928cdb8101640`). To check an installed or downloaded copy:
+
+```sh
+codesign --verify --deep --strict \
+  -R='identifier "app.luxtable.Luxtable" and certificate leaf = H"3c35503f1b6808598f63c7213ad928cdb8101640"' \
+  /Applications/Luxtable.app && echo "signed by Luxtable's certificate"
+```
+
+The in-app updater installs an update only when it passes the same check. `docs/RELEASING.md` ("The signing certificate") has the details and how the certificate is replaced.

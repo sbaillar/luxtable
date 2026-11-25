@@ -2637,7 +2637,6 @@
 "The sessions you have opened (File ▸ Open Recent), as one" = "開いたことのあるセッション（「ファイル」▸「最近使った項目を開く」）をまとめて表示";
 "The share menu couldn't open. Show the Luxtable window and try again." = "共有メニューを開けませんでした。Luxtable のウインドウを表示してから、もう一度お試しください。";
 "The sign-in couldn't be removed from your Keychain." = "サインイン情報をキーチェーンから削除できませんでした。";
-"The signature of “%@” couldn’t be read." = "「%@」の署名を読み取れませんでした。";
 "The speech model can't read this microphone's audio." = "音声モデルがこのマイクのオーディオを読み取れません。";
 "The target didn't respond. It may be a slow or offline network share; syncs wait until it answers." = "保存先が応答しませんでした。低速またはオフラインのネットワーク共有の可能性があります。応答があるまで同期は待機します。";
 "The test didn't finish: %@" = "テストが完了しませんでした：%@";
@@ -3175,7 +3174,6 @@
 "“%@” isn't at %@ any more (moved, deleted, or its drive isn't connected). Use Locate Folder… to point to it." = "「%1$@」は %2$@ にありません（移動、削除されたか、ドライブが接続されていません）。“フォルダを探す…”で場所を指定してください。";
 "“%@” isn't mounted right now. Syncs wait until it is." = "「%@」は現在マウントされていません。マウントされるまで同期は待機します。";
 "“%@” isn't open." = "「%@」は開かれていません。";
-"“%@” isn’t an app Luxtable can check." = "「%@」は Luxtable が確認できるアプリではありません。";
 "“%@” linked to %@; %lld photos still missing" = "「%1$@」を %2$@ にリンクしました。%3$lld 枚の写真がまだ見つかりません";
 "“%@” moved from %@." = "「%1$@」を %2$@ から移動しました。";
 "“%@” not applied — say it again" = "「%@」は適用されませんでした — もう一度言ってください";

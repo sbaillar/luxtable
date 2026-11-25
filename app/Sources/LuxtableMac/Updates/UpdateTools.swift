@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import Security
 
 /// Fetches the releases list (seam for tests).
 public protocol ReleaseFetching: Sendable {
@@ -46,46 +45,6 @@ public struct UpdateError: Error, Equatable, LocalizedError {
     public var errorDescription: String? { message }
 }
 
-/// Who signed an app, as far as an update needs to know: an update must be signed the
-/// way the running app is, so a valid signature by someone else is refused.
-public enum CodeSigner: Equatable, Sendable {
-    /// A Developer ID (or other Apple-issued) identity: its team.
-    case team(String)
-    /// A certificate without a team, such as a self-signed "Luxtable Dev": its leaf certificate.
-    case certificate(Data)
-    /// Ad hoc (or unsigned): no identity to compare.
-    case adHoc
-
-    /// Whether an update signed by `update` may replace an app signed like this. An ad-hoc
-    /// app has no identity to pin, so any valid signature passes (the download already
-    /// matched GitHub's digest); otherwise the same team or certificate.
-    public func accepts(_ update: CodeSigner) -> Bool {
-        self == .adHoc || self == update
-    }
-
-    /// The signer of the bundle (or binary) at `url`.
-    public static func of(_ url: URL) throws -> CodeSigner {
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else {
-            throw UpdateError(String(localized: "“\(url.lastPathComponent)” isn’t an app Luxtable can check."))
-        }
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let dict = info as? [String: Any] else {
-            throw UpdateError(String(localized: "The signature of “\(url.lastPathComponent)” couldn’t be read."))
-        }
-        return signer(team: dict[kSecCodeInfoTeamIdentifier as String] as? String,
-                      leaf: (dict[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first
-                          .map { SecCertificateCopyData($0) as Data })
-    }
-
-    static func signer(team: String?, leaf: Data?) -> CodeSigner {
-        if let team, !team.isEmpty { return .team(team) }
-        if let leaf { return .certificate(leaf) }
-        return .adHoc
-    }
-}
-
 /// The updater's contact with the system: unpacking, the signature check, the relauncher,
 /// Finder and quitting. Tests replace the parts that would touch the running app.
 public struct UpdateTools: Sendable {
@@ -97,8 +56,9 @@ public struct UpdateTools: Sendable {
     /// Quit through the normal path (`applicationShouldTerminate`: saves flush, running
     /// imports and exports are asked about).
     public var terminate: @MainActor @Sendable () -> Void
-    /// Who signed a bundle (the running app, the downloaded one).
-    public var signer: @Sendable (_ bundle: URL) throws -> CodeSigner = CodeSigner.of
+    /// Whether the app's signature is valid and satisfies the code requirement
+    /// (`ReleaseSigners.requirement`): the check of who signed it.
+    public var satisfies: @Sendable (_ app: URL, _ requirement: String) async throws -> Bool = UpdateTools.codeSatisfies
 
     public static let live = UpdateTools(
         unzip: { zip, into in
@@ -121,6 +81,12 @@ public struct UpdateTools: Sendable {
         reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
         terminate: { NSApp.terminate(nil) })
 
+    /// `codesign --verify` with the requirement, in every architecture. It runs in codesign's
+    /// process, like the other checks: the app never parses the downloaded bundle's code itself.
+    static func codeSatisfies(_ app: URL, _ requirement: String) async throws -> Bool {
+        try await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--all-architectures", "-R=" + requirement, app.path]).0 == 0
+    }
+
     /// Runs `executable` to the end; its exit status and what it wrote to stderr (trimmed).
     static func run(_ executable: String, _ arguments: [String]) async throws -> (Int32, String) {
         try await Task.detached {
@@ -142,18 +108,25 @@ public struct UpdateTools: Sendable {
     /// The relauncher, run by `/bin/sh -c` once Luxtable has quit:
     /// `$1` the app's pid, `$2` the installed bundle, `$3` the verified new bundle, `$4` where
     /// the old one goes ("Previous Version", replacing an older one), `$5` 1 to reopen the app,
-    /// `$6` the program that reopens it (`/usr/bin/open`). It waits for the pid to exit (60 s
-    /// at most), then:
+    /// `$6` the program that reopens it (`/usr/bin/open`), `$7` the code requirement the new
+    /// bundle must satisfy (`ReleaseSigners.requirement`), `$8` its version. It waits for the
+    /// pid to exit (60 s at most), then:
     /// 1. moves the new bundle next to the old one (a copy when it is on another volume; the old
     ///    app is untouched until that is done);
-    /// 2. renames the old bundle aside and the new one to its exact path, two renames in one
+    /// 2. checks that copy again, signature, signer and version: it waited in the support
+    ///    folder since it was verified, possibly for days. A copy that fails is removed and
+    ///    nothing is installed (exit 7);
+    /// 3. renames the old bundle aside and the new one to its exact path, two renames in one
     ///    folder; if the second fails, the old bundle is renamed back;
-    /// 3. moves the old bundle to `$4`. If that fails it stays next to the new one, hidden: the
+    /// 4. moves the old bundle to `$4`. If that fails it stays next to the new one, hidden: the
     ///    previous version is never deleted before the new one is in place.
-    /// Paths are arguments, never spliced into the script.
+    /// Paths are arguments, never spliced into the script, and its tools are the system's
+    /// whatever `PATH` the app was started with.
     public static let relauncher = """
-        pid="$1"; old="$2"; new="$3"; backup="$4"; relaunch="$5"; opener="$6"
+        PATH=/usr/bin:/bin; export PATH
+        pid="$1"; old="$2"; new="$3"; backup="$4"; relaunch="$5"; opener="$6"; req="$7"; version="$8"
         [ -n "$pid" ] && [ -n "$old" ] && [ -n "$new" ] && [ -n "$backup" ] && [ -n "$opener" ] || exit 2
+        [ -n "$req" ] && [ -n "$version" ] || exit 2
         for p in "$old" "$new" "$backup"; do case "$p" in *.app) ;; *) exit 2 ;; esac; done
         i=0
         while kill -0 "$pid" 2>/dev/null; do
@@ -166,6 +139,10 @@ public struct UpdateTools: Sendable {
         staged="$dir/.$name.update-$$"; aside="$dir/.$name.previous-$$"
         [ -e "$staged" ] || [ -e "$aside" ] && reopen 4
         if ! mv -- "$new" "$staged"; then rm -rf -- "$staged"; reopen 6; fi
+        if ! /usr/bin/codesign --verify --deep --strict --all-architectures -R="$req" "$staged"; then rm -rf -- "$staged"; reopen 7; fi
+        if [ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$staged/Contents/Info.plist")" != "$version" ]; then
+          rm -rf -- "$staged"; reopen 7
+        fi
         if ! mv -- "$old" "$aside"; then rm -rf -- "$staged"; reopen 5; fi
         if ! mv -- "$staged" "$old"; then
           mv -- "$aside" "$old"

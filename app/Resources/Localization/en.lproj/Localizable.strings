@@ -7915,9 +7915,6 @@
 /* LuxtableCore/GooglePhotos/GooglePhotosSettingsModel.swift */
 "The sign-in couldn't be removed from your Keychain." = "The sign-in couldn't be removed from your Keychain.";
 
-/* LuxtableMac/Updates/UpdateTools.swift */
-"The signature of “%@” couldn’t be read." = "The signature of “%@” couldn’t be read.";
-
 /* LuxtableCore/Voice/SpeechAnalyzerEngine.swift */
 "The speech model can't read this microphone's audio." = "The speech model can't read this microphone's audio.";
 
@@ -9528,9 +9525,6 @@
 
 /* LuxtableCore/Immich/ImmichService.swift */
 "“%@” isn't open." = "“%@” isn't open.";
-
-/* LuxtableMac/Updates/UpdateTools.swift */
-"“%@” isn’t an app Luxtable can check." = "“%@” isn’t an app Luxtable can check.";
 
 /* LuxtableCore/App/AppModel.swift */
 "“%@” linked to %@; %lld photos still missing" = "“%@” linked to %@; %lld photos still missing";
