@@ -442,6 +442,89 @@ fn cancelling_or_running_out_of_time_stops_the_read() {
     }
 }
 
+/// One value that many rows point at is kept once per row. Each case would
+/// keep about 72 MB from a library of a few hundred kB: over the budget.
+#[test]
+fn text_kept_per_row_counts_against_the_budget() {
+    let long = "printf('%.*c', 60000, 'a')";
+    let many = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 1200)";
+    // 1200 versions of one original.
+    let versions = format!(
+        "INSERT INTO RKMaster (uuid, imagePath) VALUES ('M', '2012/IMG_1.CR2');
+         {many} INSERT INTO RKVersion (uuid, masterUuid, versionNumber, projectUuid)
+           SELECT 'V' || x, 'M', x, 'P' || x FROM n;"
+    );
+    for (name, sql) in [
+        (
+            "a volume's name",
+            format!(
+                "INSERT INTO RKVolume (modelId, name) VALUES (1, {long});
+                 {many} INSERT INTO RKMaster (uuid, imagePath, volumeId) SELECT 'M' || x, 'IMG_' || x || '.CR2', 1 FROM n;"
+            ),
+        ),
+        (
+            "an original's path",
+            format!("{versions} UPDATE RKMaster SET imagePath = {long} || '.CR2';"),
+        ),
+        (
+            "a keyword",
+            format!(
+                "{versions} INSERT INTO RKKeyword (modelId, name) VALUES (1, {long});
+                 {many} INSERT INTO RKKeywordForVersion (versionId, keywordId) SELECT x, 1 FROM n;"
+            ),
+        ),
+        (
+            "a member's id",
+            format!(
+                "INSERT INTO RKMaster (uuid, imagePath) VALUES ('M', '2012/IMG_1.CR2');
+                 INSERT INTO RKVersion (uuid, masterUuid) VALUES ({long}, 'M');
+                 {many} INSERT INTO RKAlbum (albumType, albumSubclass, name) SELECT 1, 3, 'A' || x FROM n;
+                 {many} INSERT INTO RKAlbumVersion (versionId, albumId) SELECT 1, x FROM n;"
+            ),
+        ),
+        (
+            "an album's folder",
+            format!(
+                "INSERT INTO RKFolder (uuid, name, folderType) VALUES ('F', {long}, 1);
+                 {many} INSERT INTO RKAlbum (albumType, albumSubclass, name, folderUuid) SELECT 1, 3, 'A' || x, 'F' FROM n;"
+            ),
+        ),
+        (
+            "a project's folder",
+            format!(
+                "{versions} INSERT INTO RKFolder (uuid, name, folderType) VALUES ('F', {long}, 1);
+                 {many} INSERT INTO RKFolder (uuid, name, folderType, parentFolderUuid) SELECT 'P' || x, 'Project', 2, 'F' FROM n;"
+            ),
+        ),
+    ] {
+        let l = Library::apdb("Library.aplibrary");
+        l.exec(&sql);
+        match read(&l.root, Format::Aperture, &l.volumes, &never) {
+            Err(AppleError::Db { message, .. }) => {
+                assert!(message.contains("MB of text"), "{name}: {message}");
+            }
+            other => panic!("{name}: {:?}", other.map(|l| l.photos.len())),
+        }
+    }
+    // Captions are in a second database: over its budget they are left out.
+    let l = Library::apdb("Library.aplibrary");
+    l.exec(&versions);
+    l.exec_properties(&format!(
+        "INSERT INTO RKUniqueString (modelId, stringProperty) VALUES (1, {long});
+         {many} INSERT INTO RKIptcProperty (versionId, propertyKey, stringId) SELECT x, 'Caption/Abstract', 1 FROM n;"
+    ));
+    let lib = read_lib(&l);
+    assert_eq!(lib.photos.len(), 1200);
+    assert!(lib.photos.iter().all(|p| p.caption.is_none()));
+    assert!(
+        lib.warnings
+            .iter()
+            .any(|w| w.starts_with("Captions:") && w.contains("MB of text")),
+        "{:?}",
+        lib.warnings
+    );
+}
+
 #[test]
 fn ancestry_stops_at_loops_and_unknown_folders() {
     let f = |parent: Option<&str>, name: &str| Folder {

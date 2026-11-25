@@ -16,7 +16,7 @@ The code is `crates/lt-apple`: `detect.rs` (what a path is), `sql.rs` (copying a
 | Photos (`.photoslibrary`, or `database/Photos.sqlite` / `database/photos.db`) | refused: "… is a Photos library, which Luxtable doesn't read" | — |
 | Aperture 1 or 2 (`Aperture.aplib`, or `ZRKVERSION` instead of `RKVersion`) | refused: open it once in Aperture 3 to upgrade it | — |
 
-The library is never written to. Its databases are copied, with any `-wal` or `-journal` beside them, into a temporary directory, and the copies are read. Nothing inside the package is locked, given a `-shm` file or changed, and a database Aperture left locked or mid-transaction still reads (as committed). `AlbumData.xml` is read with plain `File::open`. Only real tables are queried, the read has a time limit and can be cancelled, and property lists are checked for depth and size before they are parsed.
+The library is never written to. Its databases are copied, with any `-wal` or `-journal` beside them, into a temporary directory, and the copies are read. Nothing inside the package is locked, given a `-shm` file or changed, and a database Aperture left locked or mid-transaction still reads (as committed). `AlbumData.xml` is read with plain `File::open`. Only real tables are queried, the read has a time limit and can be cancelled, and property lists are checked for depth and size before they are parsed. Each file may keep 64 MiB of text plus four times its own size (lt-lr's `TextBudget`: a path, keyword, caption or folder name that many rows point at is kept once per row); past that the file is refused (captions: left out with a warning). A keyword in `AlbumData.xml` is cut to 64 KB like every other text.
 
 ## Aperture 3 / iPhoto 9.3+ (`Library.apdb`)
 

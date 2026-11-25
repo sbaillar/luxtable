@@ -43,7 +43,7 @@ A small parser reads the Lua-table syntax Lightroom writes (`s = { Exposure2012 
 
 ## XMP
 
-Settings are read from `rdf:Description` attributes and child elements in the `crs:` namespace (`http://ns.adobe.com/camera-raw-settings/1.0/`).
+Settings are read from the attributes and child elements, in the `crs:` namespace (`http://ns.adobe.com/camera-raw-settings/1.0/`), of the packet's own `rdf:Description` elements. An `rdf:Description` nested in a property (a look's parameters, for one) is that property's value and is read there, never as more settings of the photo.
 
 | XMP | Read as |
 |---|---|
@@ -145,6 +145,7 @@ A catalog, sidecar or preset can come from anywhere, so each reader is bounded:
 - **XML:** nesting is counted with a real tokenizer (`xmlparser`) before the document is parsed (limit 256), and files over 16 MB are refused.
 - **Lua:** input over 4 MB, nesting over 64 levels, more than 200,000 values, or numbers that aren't finite (`1e999`) are refused for that photo; the rest of the catalog still reads.
 - **SQLite:** only the copy is opened; only real tables are queried (a view could run any query, including an endless recursive one); every query is read-only; the whole read has a 60 s limit enforced by a progress handler, a watcher thread interrupts a running statement on cancel, files over 8 GiB are not copied, and more than 2,000,000 photos are not read. Wrong-typed columns read as "not set". A synthetic catalog of a million photos reads in a few seconds.
+- **Text kept:** the limits above bound each value, not their product (one path, keyword or id that many rows point at is kept once per row). A catalog may keep 64 MiB of text plus four times its own size, at most 4 GiB (`TextBudget`; develop settings have their own 512 MB limit); past that it is refused. A real catalog keeps a fraction of its file's size. The Aperture and iPhoto readers use the same budget per file.
 - **Folders:** at most 100,000 entries and 8 levels, symbolic links are not followed.
 
 ## Not verified
