@@ -125,6 +125,14 @@ pub(super) fn decode(src: &dyn Source, c: &Container) -> Result<Option<Sensor>, 
     }
     let lj = ljpeg::Ljpeg::parse(&bytes)?;
     let total = lj.frame.samples();
+    // The frame is the stream's own claim, and the buffers below are sized
+    // from it: bounded here, from the header the decoder itself parsed.
+    crate::guard::check(
+        "CR2 frame",
+        total as u64,
+        crate::guard::COMPRESSED_PER_BYTE,
+        src.end(),
+    )?;
     let widths = slices(src, raw, lj.frame.row_len())?;
     let width: usize = widths.iter().sum();
     if width == 0 || !total.is_multiple_of(width) {
@@ -336,6 +344,20 @@ pub(crate) mod tests {
         let src = SliceSource::new(&f);
         let c = Container::parse(&src).unwrap();
         assert!(matches!(decode(&src, &c), Err(RawError::Malformed(_))));
+    }
+
+    #[test]
+    fn a_frame_the_file_cannot_hold_is_refused_before_it_is_sized() {
+        let (mut f, _) = cr2(40, 6, None, 1592);
+        // The stream's frame header now claims 65535 x 65535 x 4.
+        let sof = f.windows(2).rposition(|w| w == [0xFF, 0xC3]).unwrap();
+        f[sof + 5..sof + 9].copy_from_slice(&[0xFF; 4]);
+        let src = SliceSource::new(&f);
+        let c = Container::parse(&src).unwrap();
+        assert!(matches!(
+            decode(&src, &c),
+            Err(RawError::Malformed(m)) if m.contains("CR2 frame claims")
+        ));
     }
 
     #[test]

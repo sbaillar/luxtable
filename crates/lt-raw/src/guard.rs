@@ -24,8 +24,11 @@ use crate::tiff::tag;
 pub(crate) const MAX_SAMPLES: u64 = 1 << 30;
 pub(crate) const UNPACKED_PER_BYTE: u64 = 2;
 pub(crate) const COMPRESSED_PER_BYTE: u64 = 32;
-/// How much of a JPEG/LJPEG stream is scanned for its frame header.
+/// How much of a JPEG/LJPEG stream is read at once to find its frame header.
 const SOF_SCAN: u64 = 64 * 1024;
+/// Markers walked, when the header isn't in that first read, before a stream's
+/// frame counts as out of reach (real streams open with a few `APPn` segments).
+const MAX_JPEG_MARKERS: usize = 1024;
 
 /// RAW container families by signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,16 +147,57 @@ pub(crate) fn check_tiff(src: &dyn Source, c: &Container) -> Result<(), RawError
         }
         if matches!(compression, Some(6 | 7 | 99)) {
             let off = u(tag::STRIP_OFFSETS).or_else(|| u(tag::TILE_OFFSETS));
-            if let Some(off) = off.map(u64::from).filter(|&o| o < len) {
-                let head = src.read(off, SOF_SCAN.min(len - off))?;
-                if let Some((w, h, nc)) = jpeg_frame(&head) {
-                    let n = samples(w.into(), h.into(), nc.max(1).into());
-                    check("JPEG frame", n, COMPRESSED_PER_BYTE, len)?;
-                }
+            if let Some(off) = off.map(u64::from).filter(|&o| o < len)
+                && let Some((w, h, nc)) = jpeg_frame_at(src, off)?
+            {
+                let n = samples(w.into(), h.into(), nc.max(1).into());
+                check("JPEG frame", n, COMPRESSED_PER_BYTE, len)?;
             }
         }
     }
     Ok(())
+}
+
+/// The frame (`width, height, components`) of the JPEG stream at `off`,
+/// wherever its header is: when the first read doesn't hold it, the segments
+/// before it are walked by their lengths, as a decoder does. `None` when no
+/// stream starts there or it has no frame header to size anything from. A
+/// header the walk doesn't get to is an error: a frame is bounded, or the
+/// file isn't decoded.
+fn jpeg_frame_at(src: &dyn Source, off: u64) -> Result<Option<(u16, u16, u8)>, RawError> {
+    let head = src.read(off, SOF_SCAN.min(src.end() - off))?;
+    if !head.starts_with(&[0xFF, 0xD8]) {
+        return Ok(None);
+    }
+    if let Some(frame) = jpeg_frame(&head) {
+        return Ok(Some(frame));
+    }
+    let mut at = off + 2;
+    for _ in 0..MAX_JPEG_MARKERS {
+        let Ok(h) = src.read(at, 4) else {
+            return Ok(None); // the stream ends before any frame
+        };
+        let (m, seg) = (h[1], u64::from(u16::from_be_bytes([h[2], h[3]])));
+        match (h[0], m) {
+            (0xFF, 0xFF) => at += 1, // fill byte
+            (0xFF, 0xD8 | 0xD0..=0xD7 | 0x01) => at += 2,
+            // SOF0..SOF15 except DHT (C4), JPG (C8), DAC (CC).
+            (0xFF, 0xC0..=0xCF) if ![0xC4, 0xC8, 0xCC].contains(&m) => {
+                let Ok(f) = src.read(at + 5, 5) else {
+                    return Ok(None);
+                };
+                let h = u16::from_be_bytes([f[0], f[1]]);
+                let w = u16::from_be_bytes([f[2], f[3]]);
+                return Ok((w > 0 && h > 0).then_some((w, h, f[4])));
+            }
+            // Scan data (or damage) before any frame header.
+            (0xFF, _) if m != 0xDA && seg >= 2 => at += 2 + seg,
+            _ => return Ok(None),
+        }
+    }
+    Err(RawError::Malformed(format!(
+        "JPEG stream at {off}: no frame header within {MAX_JPEG_MARKERS} markers"
+    )))
 }
 
 /// Bound Minolta MRW: the `PRD` block's sensor height/width (big-endian u16
@@ -336,6 +380,75 @@ mod tests {
             4096,
         );
         assert!(guard(&f).is_ok());
+    }
+
+    /// A TIFF whose one JPEG-compressed strip is `stream`.
+    fn with_stream(stream: &[u8]) -> Vec<u8> {
+        let mut f = tiff(
+            &[(tag::COMPRESSION, 3, 6), (tag::STRIP_OFFSETS, 4, 4096)],
+            4096,
+        );
+        f.extend_from_slice(stream);
+        f
+    }
+
+    /// `SOF3`: lossless, 14 bits, `nc` components.
+    fn sof3(w: u16, h: u16, nc: u8) -> Vec<u8> {
+        let mut s = vec![0xFF, 0xC3, 0, 8 + 3 * nc, 14];
+        s.extend_from_slice(&h.to_be_bytes());
+        s.extend_from_slice(&w.to_be_bytes());
+        s.push(nc);
+        for c in 0..nc {
+            s.extend_from_slice(&[c, 0x11, 0]);
+        }
+        s
+    }
+
+    #[test]
+    fn a_frame_header_is_bounded_wherever_it_is_in_the_stream() {
+        // Two full-size comment segments (128 KB) before the frame header.
+        let mut lead = vec![0xFF, 0xD8];
+        for _ in 0..2 {
+            lead.extend_from_slice(&[0xFF, 0xFE, 0xFF, 0xFF]);
+            lead.resize(lead.len() + 0xFFFD, 0);
+        }
+        let honest = [lead.clone(), sof3(64, 64, 2)].concat();
+        assert!(guard(&with_stream(&honest)).is_ok());
+        let huge = [lead, sof3(65535, 65535, 4)].concat();
+        assert!(matches!(
+            guard(&with_stream(&huge)),
+            Err(RawError::Malformed(m)) if m.contains("JPEG frame claims")
+        ));
+        // A header behind more than the walk covers (here, fill bytes) can't
+        // be bounded: refused, not waved through.
+        let mut fill = vec![0xFF, 0xD8];
+        fill.resize(SOF_SCAN as usize + MAX_JPEG_MARKERS + 8, 0xFF);
+        fill.extend(sof3(65535, 65535, 4));
+        assert!(matches!(
+            guard(&with_stream(&fill)),
+            Err(RawError::Malformed(m)) if m.contains("no frame header")
+        ));
+        // Nothing to size from: no stream, a stream that ends, scan data or
+        // damage before any frame, a frame of no pixels.
+        let late = |tail: &[u8]| {
+            let mut s = vec![0xFF, 0xD8, 0xFF, 0xFE, 0xFF, 0xFF];
+            s.resize(s.len() + 0xFFFD, 0);
+            s.extend_from_slice(tail);
+            with_stream(&s)
+        };
+        for f in [
+            with_stream(&sof3(65535, 65535, 4)),
+            late(&[]),
+            late(&[0xFF, 0xC3, 0, 11, 14, 0xFF]),
+            late(&[0xFF, 0xDA, 0, 8, 1, 0, 0, 1, 0, 0]),
+            late(&[0x12, 0x34, 0x56, 0x78]),
+            late(&[0xFF, 0xFE, 0, 1, 0, 0]),
+            late(&sof3(0, 65535, 4)),
+            // Restart and stand-alone markers carry no length.
+            late(&[[0xFF, 0xD0, 0xFF, 0x01].as_slice(), &sof3(8, 8, 1)].concat()),
+        ] {
+            assert!(guard(&f).is_ok());
+        }
     }
 
     /// rawler's header parsers see only what the decode guards bounded,
