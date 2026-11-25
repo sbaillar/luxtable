@@ -15,6 +15,9 @@ import UniformTypeIdentifiers
 public final class ImageIOEncoder: ImageEncoder, @unchecked Sendable {
     /// Test seam: fail every encode.
     var failWith: String?
+    /// Most pixels of an original decoded at full size (lt-export's `MAX_OUTPUT_PIXELS`,
+    /// the most an exported image may have).
+    static let maxDecodePixels = 500_000_000
 
     public init() {}
 
@@ -103,6 +106,11 @@ public final class ImageIOEncoder: ImageEncoder, @unchecked Sendable {
     public func decode(path: String, space: ExportColorSpace, target: DecodeTarget?) throws -> DecodedImage {
         let (src, w0, h0, orientation, url) = try Self.open(path)
         if let target { return try Self.decodeSized(src, orientation, target, space, url) }
+        // The size is the file's claim, and the full-size decode below takes 14 bytes
+        // a pixel: nothing larger than an export may be is decoded for one.
+        guard w0 * h0 <= Self.maxDecodePixels else {
+            throw DsError.Unsupported(message: "\(w0)×\(h0) is too large to export")
+        }
         // A "thumbnail" at the full long edge is ImageIO's way to get the upright image.
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

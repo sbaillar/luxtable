@@ -76,7 +76,10 @@ public enum DepthComposer {
                 out[i] = m[i] * fallbackSubject + (1 - m[i]) * around
             }
         }
-        return VisionMask(width: w, height: h, bytes: out.map { UInt8((min(max($0, 0), 1) * 255).rounded()) })
+        // A NaN (the model's numeric failure, or the range of a field holding one) is
+        // far, not a trap in the conversion.
+        return VisionMask(width: w, height: h,
+                          bytes: out.map { $0.isNaN ? 0 : UInt8((min(max($0, 0), 1) * 255).rounded()) })
     }
 
     /// Distance (pixels, chamfer 3-4 approximation) from each pixel to the nearest one

@@ -312,11 +312,17 @@ public struct VisionService: Sendable {
             let row = base.advanced(by: y * stride)
             for x in 0..<w {
                 out[y * w + x] = isFloat
-                    ? UInt8(min(max(row.load(fromByteOffset: x * 4, as: Float.self), 0), 1) * 255)
+                    ? byte(row.load(fromByteOffset: x * 4, as: Float.self))
                     : row.load(fromByteOffset: x, as: UInt8.self)
             }
         }
         return VisionMask(width: w, height: h, bytes: out)
+    }
+
+    /// A 0...1 coverage as a mask byte. NaN (a numeric failure in whatever made the
+    /// buffer) is no coverage: converting it would trap.
+    static func byte(_ v: Float) -> UInt8 {
+        v.isNaN ? 0 : UInt8(min(max(v, 0), 1) * 255)
     }
 }
 

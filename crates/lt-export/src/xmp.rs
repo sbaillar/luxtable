@@ -11,6 +11,7 @@
 //! [`sidecar`] wraps the same fields (plus GPS) in a standalone `.xmp` file for an
 //! original, marked as Luxtable's own ([`is_luxtable_sidecar`]).
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use lt_core::{ColorTag, GeoPoint, IptcField, IptcMeta, PickState};
@@ -100,43 +101,47 @@ pub fn label_pick_tags(label: ColorTag, pick: PickState) -> Vec<Vec<String>> {
     out
 }
 
-/// Push `v` unless it is empty or already there.
-fn push_unique(out: &mut Vec<String>, v: &str) {
-    if !v.is_empty() && !out.iter().any(|o| o == v) {
-        out.push(v.to_owned());
-    }
+/// The non-empty strings of `items`, each once, in the order first seen. A set says
+/// what is already there: a keyword list from a session's index (a file someone else
+/// may have made) can be any length, and comparing every pair of it took minutes.
+fn unique<'a>(items: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    items
+        .filter(|v| !v.is_empty() && seen.insert(*v))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Flat keywords: the `keywords`, then each tag's leaf (`dc:subject`, IPTC 2:25).
 pub fn subjects(keywords: &[String], org: &Organize) -> Vec<String> {
-    let mut out = Vec::new();
-    for k in keywords {
-        push_unique(&mut out, k.trim());
-    }
-    for t in &org.tags {
-        if let Some(leaf) = t.iter().rev().map(|p| p.trim()).find(|p| !p.is_empty()) {
-            push_unique(&mut out, leaf);
-        }
-    }
-    out
+    let leaves = org
+        .tags
+        .iter()
+        .filter_map(|t| t.iter().rev().map(|p| p.trim()).find(|p| !p.is_empty()));
+    unique(keywords.iter().map(|k| k.trim()).chain(leaves))
 }
 
 /// Hierarchical keywords: each keyword as a top-level entry, then each tag's path
 /// joined with `sep` (`|` for `lr:hierarchicalSubject`, `/` for `digiKam:TagsList`).
 pub fn hierarchical(keywords: &[String], org: &Organize, sep: char) -> Vec<String> {
-    let mut out = Vec::new();
-    for k in keywords {
-        push_unique(&mut out, k.trim());
-    }
-    for t in &org.tags {
-        let parts: Vec<&str> = t
+    let paths: Vec<String> = org
+        .tags
+        .iter()
+        .map(|t| {
+            let parts: Vec<&str> = t
+                .iter()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .collect();
+            parts.join(&sep.to_string())
+        })
+        .collect();
+    unique(
+        keywords
             .iter()
-            .map(|p| p.trim())
-            .filter(|p| !p.is_empty())
-            .collect();
-        push_unique(&mut out, &parts.join(&sep.to_string()));
-    }
-    out
+            .map(|k| k.trim())
+            .chain(paths.iter().map(String::as_str)),
+    )
 }
 
 /// The `<rdf:Description>` properties shared by [`packet`] and [`sidecar`].
@@ -568,6 +573,33 @@ pub(crate) mod tests {
             instructions: "No crops".into(),
             usage_terms: "Editorial use only".into(),
         }
+    }
+
+    /// A keyword list of any length (an index file made elsewhere can hold one) is
+    /// de-duplicated in one pass: every keyword once, in order, then the tags.
+    #[test]
+    fn long_keyword_lists_are_deduplicated_in_one_pass() {
+        let kw: Vec<String> = (0..60_000).map(|i| format!(" k{} ", i % 40_000)).collect();
+        let org = Organize {
+            rating: None,
+            tags: vec![
+                vec!["Trip".into(), "Crete".into()],
+                vec!["k7".into()],
+                vec!["Trip".into(), " Crete ".into(), String::new()],
+            ],
+        };
+        let start = std::time::Instant::now();
+        let flat = super::subjects(&kw, &org);
+        let tree = hierarchical(&kw, &org, '|');
+        // Comparing every pair took tens of seconds here.
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(flat.len(), 40_001);
+        assert_eq!(
+            (&*flat[0], &*flat[39_999], &*flat[40_000]),
+            ("k0", "k39999", "Crete")
+        );
+        assert_eq!(tree.len(), 40_001);
+        assert_eq!(tree[40_000], "Trip|Crete");
     }
 
     #[test]

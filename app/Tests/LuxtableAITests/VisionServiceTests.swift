@@ -159,4 +159,15 @@ import Vision
         #expect(Array(m.bytes.prefix(4)) == [0, 127, 255, 255])
         #expect(VisionMask(width: 0, height: 0, bytes: []).coverage == 0)
     }
+
+    /// A buffer holding NaN or infinities (a numeric failure in what made it) is still
+    /// a mask: NaN is no coverage, never a trap in the conversion.
+    @Test func nonFiniteFloatsAreMaskBytesNotATrap() {
+        let b = buffer(kCVPixelFormatType_OneComponent32Float) { base, stride in
+            let vals: [Float] = [.nan, .infinity, -.infinity, 0.5]
+            for y in 0..<2 { for x in 0..<4 { base.storeBytes(of: vals[x], toByteOffset: y * stride + x * 4, as: Float.self) } }
+        }
+        #expect(Array(VisionService.mask(from: b).bytes.prefix(4)) == [0, 255, 0, 127])
+        #expect(VisionService.byte(-.nan) == 0 && VisionService.byte(1) == 255)
+    }
 }

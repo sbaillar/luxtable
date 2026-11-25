@@ -64,15 +64,17 @@ impl Frame {
     #[must_use]
     pub fn downsampled(&self, factor: u32) -> Self {
         let f = factor.max(1) as usize;
-        let (w, h) = ((self.w as usize / f).max(1), (self.h as usize / f).max(1));
+        // A side shorter than the factor (a very long, narrow frame) is averaged whole.
+        let (fx, fy) = (f.min(self.w as usize).max(1), f.min(self.h as usize).max(1));
+        let (w, h) = (self.w as usize / fx, self.h as usize / fy);
         let sw = self.w as usize;
         let mut data = vec![0u16; w * h * 3];
-        let n = (f * f) as u32;
+        let n = (fx * fy) as u32;
         data.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
             for x in 0..w {
                 let mut acc = [0u32; 3];
-                for yy in y * f..y * f + f {
-                    let src = &self.data[(yy * sw + x * f) * 3..(yy * sw + x * f + f) * 3];
+                for yy in y * fy..y * fy + fy {
+                    let src = &self.data[(yy * sw + x * fx) * 3..(yy * sw + x * fx + fx) * 3];
                     for p in src.as_chunks::<3>().0 {
                         for k in 0..3 {
                             acc[k] += u32::from(p[k]);
@@ -375,6 +377,15 @@ mod tests {
         // Box (2..4, 2..4): x 200/300 → 250, y 200/300 → 250.
         assert_eq!(&d.data[(5 + 1) * 3..(5 + 1) * 3 + 3], &[250, 250, 7]);
         assert_eq!(f.downsampled(1), f);
+        // A factor past the short side (a long, narrow frame): that side is
+        // averaged whole, the other by the factor.
+        let wide = ramp(40, 8).downsampled(10);
+        assert_eq!((wide.w, wide.h), (4, 1));
+        // Columns 10..20 (x 1000..=1900 → 1450), all eight rows (y 0..=700 → 350).
+        assert_eq!(&wide.data[3..6], &[1450, 350, 7]);
+        let tall = ramp(8, 40).downsampled(10);
+        assert_eq!((tall.w, tall.h), (1, 4));
+        assert_eq!(&tall.data[3..6], &[350, 1450, 7]);
         assert_eq!(factor_for(6000, 4000, 1000), 6);
         assert_eq!(factor_for(500, 400, 1000), 1);
         let mut clipped = f.clone();

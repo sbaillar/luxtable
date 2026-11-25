@@ -254,6 +254,22 @@ final class Vw8GeometryRenderer: CapableRenderer, GeometryPrefetching, @unchecke
         #expect(fit.width == 1234 && fit.region == nil)
     }
 
+    /// A frame of another size than its plan (the file was replaced between the two
+    /// calls) is an error: the buffer and its stride are the plan's.
+    @Test func aFrameThatIsNotThePlannedSizeIsRefused() {
+        let plan = DevelopPlan(width: 800, height: 600, bytesPerRow: 3200, nativeWidth: 6000, nativeHeight: 4000,
+                               frameToCropSpace: [1, 0, 0, 0, 1, 0], sourceWidth: 6000, sourceHeight: 4000)
+        #expect(throws: Never.self) {
+            try DevelopRenderer.checkPlanned(DevelopFrame(width: 800, height: 600, histogram: nil), plan)
+        }
+        for (w, h) in [(400, 300), (800, 599), (801, 600), (1600, 1200)] as [(UInt32, UInt32)] {
+            #expect { try DevelopRenderer.checkPlanned(DevelopFrame(width: w, height: h, histogram: nil), plan) } throws: { e in
+                guard let e = e as? RenderError else { return false }
+                return e.kind == .internalError && e.message.contains("\(w)×\(h), planned 800×600")
+            }
+        }
+    }
+
     @Test func requestsMapOntoTheFFI() {
         let r = LuxtableCore.RenderRequest(maxPixelSize: 100, format: .rgba8DisplayP3, quality: .draft, priority: .background,
                               geometry: .final, histogram: true)

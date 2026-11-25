@@ -57,6 +57,22 @@ struct DepthMapTests {
         #expect(none.bytes == plain.bytes)
     }
 
+    /// A model output holding NaN or an infinity still composes to a map (those
+    /// pixels far), with or without a matte: converting NaN to a byte would trap.
+    @Test func nonFiniteModelDepthComposesWithoutTrapping() {
+        for bad in [Float.nan, .infinity, -.infinity] {
+            var values = (0..<8).map { 0.2 + Float($0) * 0.4 / 7 }
+            values[3] = bad
+            let field = DepthField(width: 8, height: 1, values: values)
+            for matte in [nil, leftQuarterMatte(8, 1)] {
+                let m = DepthComposer.compose(depth: field, matte: matte, width: 8, height: 1)
+                #expect(m.bytes.count == 8, "\(bad)")
+            }
+        }
+        let all = DepthField(width: 2, height: 1, values: [.nan, .nan])
+        #expect(DepthComposer.compose(depth: all, matte: nil, width: 2, height: 1).bytes == [0, 0])
+    }
+
     @Test func withoutTheModelTheSubjectIsNearAndTheRestFallsOff() {
         let m = DepthComposer.compose(depth: nil, matte: leftQuarterMatte(16, 8), width: 16, height: 8)
         let at = { (x: Int, y: Int) in m.bytes[y * 16 + x] }
