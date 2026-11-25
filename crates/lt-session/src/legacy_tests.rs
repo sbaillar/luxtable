@@ -362,6 +362,84 @@ fn stores_in_the_copied_support_folder_are_relocated() {
     );
 }
 
+/// A folder from someone else can be an old session too: what holds for
+/// `.lt` holds once `.ds` has become `.lt`.
+#[test]
+fn an_old_session_with_a_linked_settings_folder_does_not_open() {
+    let o = old_session();
+    let elsewhere = o.root.parent().unwrap().join("elsewhere");
+    fs::rename(o.root.join(".ds/settings"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, o.root.join(".ds/settings")).unwrap();
+    let before = fs::read(elsewhere.join("session.json")).unwrap();
+    for _ in 0..2 {
+        let err = Session::open(&o.root).unwrap_err();
+        assert!(err.to_string().contains("symbolic links"), "{err}");
+    }
+    assert_eq!(fs::read(elsewhere.join("session.json")).unwrap(), before);
+    let names: Vec<_> = fs::read_dir(&elsewhere)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        names.iter().all(|n| n != "albums.json.corrupt"),
+        "{names:?}"
+    );
+}
+
+/// An index that is a link is not the session's: the migration neither opens
+/// nor renames it, and the index is rebuilt from the sidecars.
+#[test]
+fn a_linked_old_index_is_left_alone() {
+    let o = old_session();
+    let db = o.root.join("Hike.dsession");
+    let theirs = o.root.parent().unwrap().join("theirs.db");
+    fs::rename(&db, &theirs).unwrap();
+    std::os::unix::fs::symlink(&theirs, &db).unwrap();
+    let before = fs::read(&theirs).unwrap();
+    let s = Session::open(&o.root).unwrap();
+    assert_eq!(s.variant(o.v2).unwrap().rating, Rating::new(4).unwrap());
+    assert_eq!(
+        fs::read(&theirs).unwrap(),
+        before,
+        "never written through the link"
+    );
+    assert!(fs::symlink_metadata(&db).unwrap().file_type().is_symlink());
+    assert_eq!(dbs(&o.root, LEGACY_DB_EXT), [] as [PathBuf; 0]);
+}
+
+/// The migration's own connection runs no trigger an index came with.
+#[test]
+fn the_migration_runs_no_trigger_of_the_index() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("x.ltsession");
+    let c = Connection::open(&db).unwrap();
+    c.execute_batch(
+        "CREATE TABLE variants(id INTEGER PRIMARY KEY, sidecar TEXT);
+         CREATE TABLE fired(n INTEGER);
+         CREATE TRIGGER t AFTER UPDATE ON variants BEGIN INSERT INTO fired VALUES (1); END;
+         INSERT INTO variants VALUES (1, 'Capture/.ds/settings/a.ARW.json');",
+    )
+    .unwrap();
+    c.close().unwrap();
+    fix_index(&db).unwrap();
+    let c = Connection::open(&db).unwrap();
+    let (sidecar, fired): (String, i64) = c
+        .query_row(
+            "SELECT (SELECT sidecar FROM variants), (SELECT count(*) FROM fired)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(sidecar, "Capture/.lt/settings/a.ARW.json");
+    assert_eq!(fired, 0);
+    let trusted: i64 = open_index(&db)
+        .unwrap()
+        .query_row("PRAGMA trusted_schema", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(trusted, 0);
+}
+
 #[test]
 fn old_names_map_to_new_ones() {
     assert_eq!(

@@ -169,7 +169,11 @@ fn dbs(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == ext) && p.is_file())
+        // The file itself: an index that is a link is never opened or renamed.
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == ext)
+                && fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+        })
         .collect();
     v.sort();
     v
@@ -183,13 +187,21 @@ fn current_dbs(dir: &Path) -> Vec<PathBuf> {
     dbs(dir, DB_EXT)
 }
 
+/// An index opened for the migration, as distrusted as one `db.rs` opens: it
+/// can have come with a folder from someone else.
+fn open_index(db: &Path) -> Result<Connection> {
+    let conn = Connection::open(db)?;
+    crate::db::distrust_schema(&conn)?;
+    Ok(conn)
+}
+
 /// Fold the index's write-ahead log into it, so the file can be renamed on
 /// its own. A log that stays (another process has the index open) stops the
 /// migration: renaming the file away from its log would lose edits.
 fn checkpoint(db: &Path) -> Result<()> {
     let side = |s: &str| PathBuf::from(format!("{}{s}", db.display()));
     if side("-wal").exists() || side("-journal").exists() {
-        let conn = Connection::open(db)?;
+        let conn = open_index(db)?;
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         conn.close().map_err(|(_, e)| e)?;
     }
@@ -205,7 +217,7 @@ fn checkpoint(db: &Path) -> Result<()> {
 
 /// The index stores each variant's sidecar path (`Capture/.ds/settings/…`).
 fn fix_index(db: &Path) -> Result<()> {
-    let conn = Connection::open(db)?;
+    let conn = open_index(db)?;
     let has_variants: bool = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'variants'",
         [],
