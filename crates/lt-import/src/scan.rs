@@ -296,7 +296,9 @@ fn group(files: Vec<SourceFile>, skipped: &mut Vec<SkippedFile>) -> Vec<Candidat
             .unwrap_or_default();
         by_stem.entry((dir, stem)).or_default().push(f);
     }
-    // Attach each video sidecar to the video whose stem prefixes its own.
+    // Attach each video sidecar to the video whose stem prefixes its own (the
+    // longest one). Its prefixes are looked up, longest first: comparing it
+    // with every group would take hours on a card full of small files.
     for f in video_sidecars {
         let dir = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let stem = f
@@ -304,16 +306,18 @@ fn group(files: Vec<SourceFile>, skipped: &mut Vec<SkippedFile>) -> Vec<Candidat
             .file_stem()
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let owner = by_stem
-            .iter_mut()
-            .filter(|((d, s), g)| {
-                *d == dir
-                    && stem.starts_with(s.as_str())
-                    && g.iter().any(|x| x.kind == FileKind::Video)
-            })
-            .max_by_key(|((_, s), _)| s.len());
+        let mut key = (dir, stem);
+        let owner = loop {
+            let has_video = |g: &Vec<SourceFile>| g.iter().any(|x| x.kind == FileKind::Video);
+            if by_stem.get(&key).is_some_and(has_video) {
+                break by_stem.get_mut(&key);
+            }
+            if key.1.pop().is_none() {
+                break None;
+            }
+        };
         match owner {
-            Some((_, g)) => g.push(f),
+            Some(g) => g.push(f),
             None => skipped.push(SkippedFile {
                 path: f.path,
                 reason: "sidecar without its media file".into(),
@@ -498,6 +502,83 @@ mod tests {
             !skipped
                 .iter()
                 .any(|x| x.starts_with("._") || x == "DSC09999.ARW")
+        );
+    }
+
+    fn file(path: &str) -> SourceFile {
+        let path = PathBuf::from(path);
+        SourceFile {
+            kind: FileKind::from_path(&path).unwrap(),
+            path,
+            size: 1,
+            mtime: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn a_video_sidecar_goes_to_the_longest_stem_that_prefixes_it() {
+        let files = [
+            "/c/CLIP/C0001.MP4",
+            "/c/CLIP/C00010.MP4",
+            "/c/CLIP/C0001.JPG",
+            "/c/CLIP/C000.JPG",
+            "/c/CLIP/C00010M01.XML",
+            "/c/CLIP/C0001M01.XML",
+            "/c/CLIP/C0001.THM",
+            "/c/CLIP/C000M01.XML",
+            "/c/OTHER/C0001M01.XML",
+            "/c/CLIP/Ç0001M01.XML",
+        ];
+        let mut skipped = Vec::new();
+        let out = group(files.iter().map(|p| file(p)).collect(), &mut skipped);
+        let sidecars = |name: &str| -> Vec<String> {
+            let c = out.iter().find(|c| c.primary.path.ends_with(name)).unwrap();
+            let mut v: Vec<String> = c
+                .sidecars
+                .iter()
+                .map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sidecars("C00010.MP4"), ["C00010M01.XML"]);
+        assert_eq!(
+            sidecars("C0001.MP4"),
+            ["C0001.JPG", "C0001.THM", "C0001M01.XML"]
+        );
+        // A photo's stem is no owner, nor a clip in another folder.
+        let mut left: Vec<&Path> = skipped.iter().map(|s| s.path.as_path()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                Path::new("/c/CLIP/C000M01.XML"),
+                Path::new("/c/CLIP/Ç0001M01.XML"),
+                Path::new("/c/OTHER/C0001M01.XML"),
+            ]
+        );
+    }
+
+    /// A card can hold hundreds of thousands of files: pairing video sidecars
+    /// must not compare each one with every other file.
+    #[test]
+    fn pairing_video_sidecars_is_not_quadratic() {
+        const N: usize = 30_000;
+        let mut files = Vec::with_capacity(2 * N);
+        for i in 0..N {
+            files.push(file(&format!("/c/CLIP/C{i:05}.MP4")));
+            files.push(file(&format!("/c/CLIP/C{i:05}M01.XML")));
+        }
+        let start = std::time::Instant::now();
+        let mut skipped = Vec::new();
+        let out = group(files, &mut skipped);
+        assert_eq!(out.len(), N);
+        assert!(out.iter().all(|c| c.sidecars.len() == 1) && skipped.is_empty());
+        // Well under a second when linear; minutes when every pair is compared.
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
         );
     }
 

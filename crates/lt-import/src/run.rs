@@ -2,9 +2,11 @@
 //!
 //! Per file:
 //! 1. **Resume first.** Every destination root (primary, backup) is checked
-//!    on its own: a present file must re-hash to the source's BLAKE3. Our own
-//!    torn copies (from a crash) are moved to `.lt/quarantine/`, never
-//!    trusted and never deleted; a stranger's file is never touched.
+//!    on its own: a present file must re-hash to the source's BLAKE3, read
+//!    from the card in this run (the journal's hash is a file's word, not
+//!    proof). Our own torn copies (from a crash) are moved to
+//!    `.lt/quarantine/`, never trusted and never deleted; a stranger's file is
+//!    never touched.
 //! 2. **Dedupe** (per file, sidecars included) only for files no earlier run
 //!    started, and only against a library copy that exists and re-hashes.
 //! 3. **Copy** to the roots that still need it, in one read pass:
@@ -610,15 +612,17 @@ impl RunState<'_> {
                 lt_fsutil::remove_if_exists(&p).map_err(|e| io_fail("removing stale", &p, &e))?;
             }
         }
-        let mut known: Option<(FileHash, PartialHash)> = match prior {
-            Some(EntryState::Done { hash, partial, .. }) => FileHash::from_hex(hash)
-                .zip(FileHash::from_hex(partial))
-                .map(|(h, p)| (h, PartialHash(p.0))),
+        // What an earlier run copied. The journal is a file in the destination,
+        // so this is a claim to check, never the hash a file is reported with.
+        let known: Option<FileHash> = match prior {
+            Some(EntryState::Done { hash, .. }) => FileHash::from_hex(hash),
             _ => None,
         };
 
-        // 1. Resume: verify what is already in place, per root.
-        let (need, backup_skip) = self.verify_existing(f, &targets, ours, &mut known)?;
+        // 1. Resume: verify what is already in place, per root, against the
+        //    card as it reads now.
+        let mut source: Option<(FileHash, PartialHash)> = None;
+        let (need, backup_skip) = self.verify_existing(f, &targets, ours, known, &mut source)?;
 
         // 2. Dedupe: only files no earlier run started, only when the primary
         //    copy is still needed, only against a verifiable library copy.
@@ -630,19 +634,13 @@ impl RunState<'_> {
         // 3. Copy to the roots that need it.
         let mut backup_err = backup_skip;
         let (hash, partial) = if need.is_empty() {
-            known.expect("present roots were verified against a hash")
+            source.expect("present roots were verified against the source")
         } else {
             let (h, p, errs) = self.copy_verified(f, &need)?;
-            if let Some((kh, _)) = known
+            if let Some(kh) = known
                 && kh != h
             {
-                return Err(CopyFail::Failed(
-                    format!(
-                        "source {} changed since it was first imported",
-                        f.src.path.display()
-                    ),
-                    io::ErrorKind::InvalidData,
-                ));
+                return Err(source_changed(f));
             }
             if let Some(e) = errs.into_iter().flatten().next() {
                 backup_err = Some(e);
@@ -689,15 +687,18 @@ impl RunState<'_> {
         Ok(())
     }
 
-    /// Check each root's existing file against the source hash. Returns the
-    /// roots that still need a copy, plus a reason if a stranger's file
-    /// blocks the backup.
+    /// Check each root's existing file against the source, hashed here (once,
+    /// kept in `source`). Returns the roots that still need a copy, plus a
+    /// reason if a stranger's file blocks the backup. A file that is what the
+    /// journal says an earlier run copied (`known`) while the card reads
+    /// differently now fails: neither is thrown away or reported imported.
     fn verify_existing(
         &self,
         f: &PlannedFile,
         targets: &[Target],
         ours: bool,
-        known: &mut Option<(FileHash, PartialHash)>,
+        known: Option<FileHash>,
+        source: &mut Option<(FileHash, PartialHash)>,
     ) -> Result<(Vec<Target>, Option<String>), CopyFail> {
         let mut need = Vec::new();
         let mut backup_skip = None;
@@ -707,19 +708,23 @@ impl RunState<'_> {
                 continue;
             };
             self.begin(ImportStage::Checking, f);
-            let src_hash = if let Some((h, _)) = *known {
+            let src_hash = if let Some((h, _)) = *source {
                 h
             } else {
                 let k = self.hash_source(f)?;
-                *known = Some(k);
+                *source = Some(k);
                 k.0
             };
-            let matches = meta.is_file()
-                && meta.len() == f.src.size
-                && full_hash(&t.fin).map_err(|e| io_fail("verifying existing", &t.fin, &e))?
-                    == src_hash;
-            if matches {
+            let existing = if meta.is_file() && meta.len() == f.src.size {
+                Some(full_hash(&t.fin).map_err(|e| io_fail("verifying existing", &t.fin, &e))?)
+            } else {
+                None
+            };
+            if existing == Some(src_hash) {
                 continue;
+            }
+            if existing.is_some() && existing == known {
+                return Err(source_changed(f));
             }
             if ours {
                 // Our own torn copy (crash/power loss): move aside, copy again.
@@ -1174,6 +1179,17 @@ fn source_err(f: &PlannedFile, what: &str, e: &io::Error) -> CopyFail {
     } else {
         CopyFail::Failed(format!("{what} {}: {e}", f.src.path.display()), e.kind())
     }
+}
+
+/// The card no longer reads as what an earlier run copied from it.
+fn source_changed(f: &PlannedFile) -> CopyFail {
+    CopyFail::Failed(
+        format!(
+            "source {} changed since it was first imported",
+            f.src.path.display()
+        ),
+        io::ErrorKind::InvalidData,
+    )
 }
 
 fn io_fail(what: &str, p: &Path, e: &io::Error) -> CopyFail {
