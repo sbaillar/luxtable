@@ -3355,6 +3355,9 @@
 /* LuxtableCore/App/SessionLifecycle.swift */
 "Enter a name for the session." = "Enter a name for the session.";
 
+/* LuxtableCore/Immich/ImmichModel.swift */
+"Enter the API key for this server: the saved key is only used with the server it was entered for." = "Enter the API key for this server: the saved key is only used with the server it was entered for.";
+
 /* LuxtableCore/Tools/ArchiveSettingsModel.swift */
 "Enter the access key ID and the secret access key." = "Enter the access key ID and the secret access key.";
 
@@ -5487,6 +5490,9 @@
 
 /* LuxtableMac/Views/MainWindow.swift */
 "Not saved to disk" = "Not saved to disk";
+
+/* LuxtableCore/Immich/ImmichModel.swift */
+"Not saved: plain http:// is only for a server on your own network. Use https:// for %@." = "Not saved: plain http:// is only for a server on your own network. Use https:// for %@.";
 
 /* LuxtableMac/Views/Archive/ArchivePopover.swift */
 "Not set" = "Not set";
@@ -7992,6 +7998,9 @@
 
 /* LuxtableCore/AI/Search/PhotoSearch.swift, LuxtableCore/Map/MapModel.swift */
 "This Session" = "This Session";
+
+/* LuxtableCore/Immich/ImmichModel.swift */
+"This address is plain http: the API key isn't encrypted on the way. Use it only on your own network." = "This address is plain http: the API key isn't encrypted on the way. Use it only on your own network.";
 
 /* LuxtableUI/Views/Tools/EffectsPanel.swift */
 "This blur uses a mode from a newer version of Luxtable: it shows no blur here. Pick Depth or Tilt-Shift to replace it." = "This blur uses a mode from a newer version of Luxtable: it shows no blur here. Pick Depth or Tilt-Shift to replace it.";

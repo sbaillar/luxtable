@@ -137,9 +137,11 @@ fn lt_error(e: ImmichError) -> DsError {
 #[allow(clippy::needless_pass_by_value)] // used as `map_err(publish_error)`
 fn publish_error(e: PublishError) -> DsError {
     match e {
-        PublishError::NotOurs(_) | PublishError::Taken(_) => DsError::Unsupported {
-            message: e.to_string(),
-        },
+        PublishError::NotOurs(_) | PublishError::Taken(_) | PublishError::Linked(_) => {
+            DsError::Unsupported {
+                message: e.to_string(),
+            }
+        }
         PublishError::Io { .. } => DsError::Io {
             message: e.to_string(),
         },
@@ -409,15 +411,28 @@ fn siblings(s: &Session, source: &Path) -> Result<HashMap<String, Vec<String>>, 
     Ok(out)
 }
 
-/// Whether `staged` names a regular file inside `staging`: below it by plain
-/// names only (no `..`, `.` or root), so a lexical prefix can't be escaped.
-fn staged_render_ok(staged: &Path, staging: &Path) -> bool {
-    staged.strip_prefix(staging).is_ok_and(|rest| {
-        rest.components().next().is_some()
-            && rest
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-    }) && std::fs::symlink_metadata(staged).is_ok_and(|m| m.is_file())
+/// The staging folder, relative to the session's store.
+const STAGING_REL: &str = ".lt/cache/immich-staging";
+
+/// Whether `staged` names a regular file inside the store's staging folder:
+/// below it by plain names only (no `..`, `.` or root), so a lexical prefix
+/// can't be escaped, and with no link on the way from the store (the store can
+/// come with a folder from someone else).
+fn staged_render_ok(staged: &Path, store: &Path) -> bool {
+    let Some(rest) = staged
+        .strip_prefix(store.join(STAGING_REL))
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|r| !r.is_empty())
+    else {
+        return false;
+    };
+    let dir = match rest.rsplit_once('/') {
+        Some((dir, _)) => format!("{STAGING_REL}/{dir}"),
+        None => STAGING_REL.to_owned(),
+    };
+    publish::real_dir_below(store, &dir).is_ok()
+        && std::fs::symlink_metadata(staged).is_ok_and(|m| m.is_file())
 }
 
 /// Whether `rel` is a copy's path as [`publish::developed_rel`] makes them:
@@ -581,11 +596,13 @@ impl SessionHandle {
         guard(|| {
             let source = self.publish_source()?;
             let store = self.store();
-            let staging = store.join(".lt/cache/immich-staging");
+            let staging = store.join(STAGING_REL);
             let state = PublishState::load(&store).map_err(publish_error)?;
             let mut jobs = Vec::new();
             if !state.developed.is_empty() {
                 publish::prepare_developed_dir(&source).map_err(publish_error)?;
+                // The renders are written here: a real folder of the store.
+                publish::real_dir_below(&store, STAGING_REL).map_err(publish_error)?;
                 std::fs::create_dir_all(&staging)?;
                 let ids: Vec<i64> = state.developed.keys().copied().collect();
                 let s = lock(&self.session);
@@ -632,10 +649,9 @@ impl SessionHandle {
             let source = self.publish_source()?;
             let store = self.store();
             let staged = PathBuf::from(staged);
-            let staging = store.join(".lt/cache/immich-staging");
             // Both paths come from the app: check them before anything is
             // removed or renamed.
-            if !staged_render_ok(&staged, &staging) {
+            if !staged_render_ok(&staged, &store) {
                 return Err(DsError::invalid("the render isn't in the staging folder"));
             }
             if !developed_rel_ok(&job.rel) {

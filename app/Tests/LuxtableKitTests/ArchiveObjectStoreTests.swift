@@ -350,10 +350,24 @@ private final class CannedHTTP: ArchiveHttp, @unchecked Sendable {
 private final class ArchiveStub: URLProtocol {
     nonisolated(unsafe) static var answer: (URLRequest) -> (Int, [String: String], Data)? = { _ in nil }
     nonisolated(unsafe) static var seen: [URLRequest] = []
+    /// Never answers (a server that accepts the request and then says nothing).
+    nonisolated(unsafe) static var silent = false
+    /// Answers with a redirect to this URL.
+    nonisolated(unsafe) static var redirect: URL?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.seen.append(request)
+        if Self.silent { return }
+        if let to = Self.redirect, request.url != to {
+            let r = HTTPURLResponse(url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1",
+                                    headerFields: ["Location": to.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: to), redirectResponse: r)
+            // Not followed: the redirect itself is the answer.
+            client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         guard let (status, headers, body) = Self.answer(request) else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
@@ -409,14 +423,16 @@ private final class ArchiveStub: URLProtocol {
                 == 200, "\(url)")
         }
         #expect(BlockingHTTP.allowsPlainHTTP(host: "minio.localhost") && !BlockingHTTP.allowsPlainHTTP(host: ""))
-        // Each caller's policy: Immich may use http anywhere, Google Photos never.
+        // Each caller's policy: the archive and Immich may use http on this network, Google Photos never.
         let open = try #require(URL(string: "http://immich.example.org/api"))
+        let local = try #require(URL(string: "http://nas.local:2283/api"))
         let s = BlockingHTTP.makeSession()
-        #expect(BlockingHTTP(session: s, schemes: .httpsOrHTTP, timeout: 1).problem(open, raw: "") == nil)
+        #expect(BlockingHTTP(session: s, schemes: .httpsOrLocalHTTP, timeout: 1).problem(local, raw: "") == nil)
+        #expect(BlockingHTTP(session: s, schemes: .httpsOnly, timeout: 1).problem(local, raw: "") != nil)
         #expect(BlockingHTTP(session: s, schemes: .httpsOnly, timeout: 1).problem(open, raw: "") != nil)
         #expect(BlockingHTTP(session: s, schemes: .httpsOrLocalHTTP, timeout: 1).problem(open, raw: "")?
             .contains("use https:// for immich.example.org") == true)
-        #expect(BlockingHTTP(session: s, schemes: .httpsOrHTTP, timeout: 1)
+        #expect(BlockingHTTP(session: s, schemes: .httpsOrLocalHTTP, timeout: 1)
             .problem(try #require(URL(string: "file:///etc/hosts")), raw: "f") == "bad URL f")
         #expect(!BlockingHTTP.allowsPlainHTTP(host: "300.1.1.1") && !BlockingHTTP.allowsPlainHTTP(host: "fe80::1"))
     }
@@ -443,6 +459,41 @@ private final class ArchiveStub: URLProtocol {
         _ = try http().send(request: ArchiveHttpRequest(method: "PUT", url: "https://photos.s3.example.test/empty",
                                                        headers: [], body: Data()))
         #expect(ArchiveStub.seen.last?.httpMethod == "PUT")
+    }
+
+    /// A server (or someone on the way) that never stops sending, or never finishes, fails
+    /// the request: it doesn't fill memory or hold the caller's thread for good.
+    @Test func answersAreCappedInSizeAndTime() throws {
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [ArchiveStub.self]
+        let session = URLSession(configuration: c)
+        func send(_ h: BlockingHTTP) throws -> BlockingHTTP.Answer {
+            try h.send(method: "GET", url: "https://photos.s3.example.test/list", headers: [], body: Data())
+        }
+        ArchiveStub.answer = { _ in (200, [:], Data(repeating: 0x61, count: 4096)) }
+        let small = BlockingHTTP(session: session, schemes: .httpsOnly, timeout: 5, maxResponseBytes: 1024)
+        #expect { _ = try send(small) } throws: { "\($0)".contains("larger than") }
+        let fits = BlockingHTTP(session: session, schemes: .httpsOnly, timeout: 5, maxResponseBytes: 4096)
+        #expect(try send(fits).body.count == 4096)
+        #expect(BlockingHTTP.defaultMaxResponseBytes == 64 << 20 && BlockingHTTP.defaultDeadline == 900)
+        ArchiveStub.silent = true
+        defer { ArchiveStub.silent = false }
+        let quick = BlockingHTTP(session: session, schemes: .httpsOnly, timeout: 30, deadline: 0.2)
+        let started = Date()
+        #expect { _ = try send(quick) } throws: { "\($0)".contains("no complete answer within") }
+        #expect(Date().timeIntervalSince(started) < 5)
+    }
+
+    /// A redirect is the answer: the signed request (or a key) never follows it.
+    @Test func redirectsAreNotFollowed() throws {
+        ArchiveStub.seen = []
+        ArchiveStub.answer = { _ in (200, [:], Data("followed".utf8)) }
+        ArchiveStub.redirect = URL(string: "https://elsewhere.example.test/x")
+        defer { ArchiveStub.redirect = nil }
+        let r = try http().send(request: ArchiveHttpRequest(method: "GET", url: "https://photos.s3.example.test/x",
+                                                            headers: [], body: Data()))
+        #expect(r.status == 307 && r.body != Data("followed".utf8))
+        #expect(ArchiveStub.seen.map(\.url?.host) == ["photos.s3.example.test"], "nothing went to the other host")
     }
 
     @Test func noAnswerThrows() {

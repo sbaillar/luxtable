@@ -298,6 +298,64 @@ fn renders_are_checked_before_they_are_placed() {
     assert_eq!(fs::read(root(&h).join(&job.rel)).unwrap(), b"mine");
 }
 
+/// A session folder from someone else: links where the copies and the renders
+/// go, and a state that calls the copy behind the link ours.
+#[test]
+fn links_in_the_session_take_no_copy() {
+    let t = tempfile::tempdir().unwrap();
+    let h = session(t.path(), "Shoot", &["a.ARW"]);
+    let v = ids(&h);
+    h.immich_mark_developed(v.clone(), true).unwrap();
+    let plan = h.immich_develop_plan(OPTS).unwrap();
+    let job = plan.jobs[0].clone();
+    let outside = t.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let theirs = outside.join(Path::new(&job.rel).file_name().unwrap());
+    fs::write(&theirs, b"the user's own photo").unwrap();
+    std::os::unix::fs::symlink(&outside, root(&h).join("Developed/Capture")).unwrap();
+    let mut state = PublishState::load(&root(&h)).unwrap();
+    state.rendered(v[0], &job.rel, "fp", 1);
+    state.save(&root(&h)).unwrap();
+    let staged = render(&plan, &job, b"render");
+    let e = h
+        .immich_developed_rendered(job.clone(), staged.clone())
+        .unwrap_err();
+    assert!(matches!(e, DsError::Unsupported { .. }), "{e}");
+    assert!(e.to_string().contains("through a link"), "{e}");
+    assert_eq!(fs::read(&theirs).unwrap(), b"the user's own photo");
+    assert!(Path::new(&staged).exists());
+    // The staging folder as a link: no plan (so nothing is rendered into it),
+    // and a file behind it is not taken as a render.
+    fs::remove_file(root(&h).join("Developed/Capture")).unwrap();
+    fs::remove_dir_all(&plan.staging_dir).unwrap();
+    std::os::unix::fs::symlink(&outside, &plan.staging_dir).unwrap();
+    let e = h.immich_develop_plan(OPTS).unwrap_err();
+    assert!(e.to_string().contains("through a link"), "{e}");
+    let behind = Path::new(&plan.staging_dir).join(theirs.file_name().unwrap());
+    assert!(matches!(
+        h.immich_developed_rendered(job.clone(), behind.to_string_lossy().into_owned()),
+        Err(DsError::InvalidArgument { .. })
+    ));
+    assert_eq!(fs::read(&theirs).unwrap(), b"the user's own photo");
+    assert!(!root(&h).join(&job.rel).exists());
+    // Nor through a linked folder inside a real staging folder.
+    fs::remove_file(&plan.staging_dir).unwrap();
+    fs::create_dir_all(&plan.staging_dir).unwrap();
+    std::os::unix::fs::symlink(&outside, Path::new(&plan.staging_dir).join("sub")).unwrap();
+    let behind = Path::new(&plan.staging_dir)
+        .join("sub")
+        .join(theirs.file_name().unwrap());
+    assert!(matches!(
+        h.immich_developed_rendered(job.clone(), behind.to_string_lossy().into_owned()),
+        Err(DsError::InvalidArgument { .. })
+    ));
+    assert!(theirs.exists());
+    // With real folders it goes through as before.
+    let staged = render(&plan, &job, b"render");
+    let placed = h.immich_developed_rendered(job, staged).unwrap().unwrap();
+    assert_eq!(fs::read(placed).unwrap(), b"render");
+}
+
 #[test]
 fn a_foreign_developed_folder_is_refused() {
     let t = tempfile::tempdir().unwrap();

@@ -113,8 +113,16 @@ public final class ImmichModel {
             || pathOnMacEntry.trimmingCharacters(in: .whitespaces) != settings.pathOnMac
     }
 
-    /// Save the address and mapping (preferences) and the key, if typed (the Keychain).
+    /// Save the address and mapping (preferences) and the key, if typed (the Keychain,
+    /// for this server). Plain http is saved only for a server on this network, and the
+    /// message says it isn't encrypted; a key saved for another server isn't used for a
+    /// new address (the message asks for it again).
     public func save() async {
+        let transport = ImmichSettings.transport(of: serverEntry)
+        if case .plainPublic(let host) = transport {
+            message = String(localized: "Not saved: plain http:// is only for a server on your own network. Use https:// for \(host).")
+            return
+        }
         settings.serverURL = serverEntry
         settings.pathOnServer = pathOnServerEntry
         settings.pathOnMac = pathOnMacEntry
@@ -122,14 +130,23 @@ public final class ImmichModel {
         pathOnServerEntry = settings.pathOnServer
         pathOnMacEntry = settings.pathOnMac
         if !keyEntry.isEmpty {
-            guard settings.apiKeyItem.write(keyEntry.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            guard settings.setAPIKey(keyEntry) else {
                 message = String(localized: "The Keychain refused the API key.")
                 return
             }
             keyEntry = ""
             hasKey = true
+        } else {
+            loadKeyState()
         }
-        message = String(localized: "Saved.")
+        var notes = [String(localized: "Saved.")]
+        if isOn, settings.keyIsForAnotherServer {
+            notes.append(String(localized: "Enter the API key for this server: the saved key is only used with the server it was entered for."))
+        }
+        if transport == .plainLocal {
+            notes.append(String(localized: "This address is plain http: the API key isn't encrypted on the way. Use it only on your own network."))
+        }
+        message = notes.joined(separator: " ")
         await applyPublish()
     }
 

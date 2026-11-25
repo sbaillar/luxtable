@@ -612,35 +612,130 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
-/// The identity in `store`, created (and saved) on first use.
-fn load_identity(store: &Path) -> io::Result<ArchiveIdentity> {
-    let path = store.join(IDENTITY_REL);
-    match std::fs::read(&path) {
-        Ok(b) => {
-            if let Ok(id) = serde_json::from_slice::<ArchiveIdentity>(&b)
-                && !id.id.is_empty()
-                && id.id.chars().all(|c| c.is_ascii_hexdigit())
+/// The largest identity file read (it holds an id and a folder name).
+const IDENTITY_READ_MAX: u64 = 64 * 1024;
+
+/// The identity `store` holds, if it is one this app wrote: a hex id, and a folder
+/// that is a plain name. The file travels with the session's folder, so anything
+/// else in it is dropped (a folder that isn't a plain name), or the whole of it (an
+/// id that isn't hex). `Ok(None)`: none, or not usable.
+fn read_identity(store: &Path) -> io::Result<Option<ArchiveIdentity>> {
+    let bytes =
+        match lt_fsutil::read_regular_capped(&store.join(IDENTITY_REL), IDENTITY_READ_MAX, false) {
+            Ok(b) => b,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
             {
-                return Ok(id);
+                return Ok(None);
             }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let id = ArchiveIdentity {
-        id: new_archive_id(store),
-        folder: None,
+            Err(e) => return Err(e),
+        };
+    Ok(serde_json::from_slice::<ArchiveIdentity>(&bytes)
+        .ok()
+        .filter(|id| !id.id.is_empty() && id.id.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|mut id| {
+            id.folder = id.folder.filter(|f| lt_archive::target::plain_component(f));
+            id
+        }))
+}
+
+/// The identity in `store`, created (and saved) on first use. With `homes` (the
+/// folder of [`HOMES_FILE`]), a store that is a copy of another session's gets an
+/// identity of its own first ([`settle_home`]).
+fn load_identity(store: &Path, homes: Option<&Path>) -> io::Result<ArchiveIdentity> {
+    let id = if let Some(id) = read_identity(store)? {
+        id
+    } else {
+        let id = ArchiveIdentity {
+            id: new_archive_id(store),
+            folder: None,
+        };
+        save_identity(store, &id)?;
+        id
     };
-    save_identity(store, &id)?;
-    Ok(id)
+    match homes {
+        Some(dir) => Ok(settle_home(dir, store, id)?.0),
+        None => Ok(id),
+    }
 }
 
 /// A session's archive id and the folder its runs claimed under the target, once
 /// a run has (`None` before, or when the identity can't be read).
 pub(crate) fn archived_as(store: &Path) -> Option<(String, String)> {
-    let b = std::fs::read(store.join(IDENTITY_REL)).ok()?;
-    let id = serde_json::from_slice::<ArchiveIdentity>(&b).ok()?;
+    let id = read_identity(store).ok()??;
     Some((id.id, id.folder?))
+}
+
+// ------------------------------------------------- where an identity lives ---
+
+/// In the lock folder (the app's support folder): archive id → the store that holds
+/// it on this Mac.
+///
+/// `.lt/archive.json` travels with its session: a folder duplicated in Finder, or
+/// one that came from someone else, carries the same id and archive folder as the
+/// original, and the owner marker on the target can't tell the two apart. This
+/// record is kept outside the sessions, so it can: an id that another store on this
+/// Mac still holds belongs to that store, and the newcomer gets its own.
+const HOMES_FILE: &str = "archive-homes.json";
+
+/// One read-modify-write of [`HOMES_FILE`] at a time.
+static HOMES: Mutex<()> = Mutex::new(());
+
+/// Whether `a` and `b` are the same folder (whatever the spelling of the path).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Settle whose `id` is, for `store`, against the record in `homes`. Returns the
+/// identity to use and whether it is a new one (`store` was a copy).
+///
+/// - The id is new here, or its recorded home is `store`: it is `store`'s.
+/// - Its recorded home still holds it: `store` is a copy (a duplicated folder).
+///   It gets a new id and no archive folder, so it is archived on its own and
+///   never into the original's folder.
+/// - Its recorded home is gone, or holds another id now: the session moved
+///   (another disk, a renamed folder). `store` keeps the id and its archive.
+///
+/// A record that can't be written only loses this check for now (like an unusable
+/// lock folder, it must not stop archiving).
+fn settle_home(
+    homes: &Path,
+    store: &Path,
+    mut id: ArchiveIdentity,
+) -> io::Result<(ArchiveIdentity, bool)> {
+    let _g = lock(&HOMES);
+    let path = homes.join(HOMES_FILE);
+    let mut map: std::collections::BTreeMap<String, String> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let here = store.to_string_lossy().into_owned();
+    let home = map.get(&id.id).map(PathBuf::from);
+    let copied = home.as_deref().is_some_and(|home| {
+        !same_dir(home, store)
+            && read_identity(home).is_ok_and(|theirs| theirs.is_some_and(|t| t.id == id.id))
+    });
+    if copied {
+        id = ArchiveIdentity {
+            id: new_archive_id(store),
+            folder: None,
+        };
+        save_identity(store, &id)?;
+    }
+    if map.get(&id.id) != Some(&here) {
+        map.insert(id.id.clone(), here);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
+            let _ = write_atomic(&path, &bytes);
+        }
+    }
+    Ok((id, copied))
 }
 
 fn save_identity(store: &Path, id: &ArchiveIdentity) -> io::Result<()> {
@@ -1232,9 +1327,20 @@ impl Inner {
             // pending; a failed last run, changes left, or an archive made
             // before this state was saved get a catch-up run as soon as the
             // target answers. (A session never archived simply says so.)
-            let saved = SavedState::load(&store, &target);
-            scheduler.note_changes(saved.pending);
+            let mut saved = SavedState::load(&store, &target);
             let archived_before = store.join(IDENTITY_REL).is_file();
+            // A duplicated session folder carries the original's identity and its
+            // "archived" state. The copy is a session of its own that nothing
+            // archived yet: say so, and archive it (into its own folder).
+            if archived_before && self.is_copy(&store) {
+                saved = SavedState {
+                    target: target.clone(),
+                    pending: saved.pending,
+                    ..SavedState::default()
+                };
+                saved.save(&store);
+            }
+            scheduler.note_changes(saved.pending);
             if !saved.clean()
                 && (saved.last_error.is_some() || saved.pending > 0 || archived_before)
             {
@@ -1256,6 +1362,23 @@ impl Inner {
             not_responding: Arc::default(),
             store,
             saved: Arc::new(Mutex::new(saved)),
+        }
+    }
+
+    /// Where [`HOMES_FILE`] is kept: the lock folder.
+    fn homes(&self) -> Option<PathBuf> {
+        self.scheduler_config().lock_dir
+    }
+
+    /// Whether `store`'s identity was another session's (a duplicated folder); it
+    /// has its own from now on ([`settle_home`]).
+    fn is_copy(&self, store: &Path) -> bool {
+        let Some(homes) = self.homes() else {
+            return false;
+        };
+        match read_identity(store) {
+            Ok(Some(id)) => settle_home(&homes, store, id).is_ok_and(|(_, copied)| copied),
+            _ => false,
         }
     }
 
@@ -1574,7 +1697,7 @@ impl Inner {
                 path: store.join(IDENTITY_REL),
                 source: e,
             };
-            let mut identity = load_identity(&store).map_err(io_err)?;
+            let mut identity = load_identity(&store, self.homes().as_deref()).map_err(io_err)?;
             dest.check(&job.cancel)?;
             // Immich: the sidecars match the photos in this very run.
             let publish = lock(&self.immich).clone();

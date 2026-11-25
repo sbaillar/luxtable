@@ -173,6 +173,10 @@ pub const META_BLAKE3: &str = "x-amz-meta-lt-blake3";
 /// keep it (they are never rewritten for the rename), so it is still read.
 pub const LEGACY_META_BLAKE3: &str = "x-amz-meta-ds-blake3";
 
+/// List pages read before giving up on a service that never stops paging (ten
+/// million objects at full pages).
+pub const MAX_LIST_PAGES: usize = 10_000;
+
 type Sleep = Arc<dyn Fn(Duration) + Send + Sync>;
 type Now = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
@@ -183,6 +187,7 @@ pub struct Client {
     creds: Credentials,
     endpoint: Endpoint,
     retry: RetryPolicy,
+    max_list_pages: usize,
     sleep: Sleep,
     now: Now,
 }
@@ -300,6 +305,7 @@ impl Client {
             creds,
             endpoint,
             retry: RetryPolicy::default(),
+            max_list_pages: MAX_LIST_PAGES,
             sleep: Arc::new(std::thread::sleep),
             now: Arc::new(SystemTime::now),
         }
@@ -308,6 +314,13 @@ impl Client {
     #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
+        self
+    }
+
+    /// List pages read before a listing fails with `Protocol`.
+    #[must_use]
+    pub fn with_max_list_pages(mut self, pages: usize) -> Self {
+        self.max_list_pages = pages.max(1);
         self
     }
 
@@ -622,7 +635,8 @@ impl Client {
         }
     }
 
-    /// `ListObjectsV2` under `prefix`: every key and its size (all pages).
+    /// `ListObjectsV2` under `prefix`: every key and its size (all pages, at most
+    /// [`MAX_LIST_PAGES`]: a service that never stops paging is an error, not a hang).
     pub fn list(
         &self,
         prefix: &str,
@@ -630,7 +644,7 @@ impl Client {
     ) -> Result<Vec<(String, u64)>, ObjectError> {
         let mut out = Vec::new();
         let mut token: Option<String> = None;
-        loop {
+        for _ in 0..self.max_list_pages {
             let mut query = format!("list-type=2&prefix={}", sigv4::encode_component(prefix));
             if let Some(t) = &token {
                 let _ = write!(query, "&continuation-token={}", sigv4::encode_component(t));
@@ -654,6 +668,10 @@ impl Client {
                 return Ok(out);
             }
         }
+        Err(ObjectError::Protocol(format!(
+            "the object list still had more after {} pages",
+            self.max_list_pages
+        )))
     }
 }
 

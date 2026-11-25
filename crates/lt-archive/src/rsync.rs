@@ -16,6 +16,36 @@ use crate::archiver::SNAPSHOT_REL;
 /// Homebrew rsync 3.x (preferred), then the system openrsync.
 pub const DEFAULT_RSYNC_PATHS: &[&str] = &["/opt/homebrew/bin/rsync", "/usr/bin/rsync"];
 
+/// macOS's `admin` group: Homebrew's folders are writable by it, and its members can
+/// become root anyway.
+const ADMIN_GID: u32 = 80;
+
+/// Whether a file or folder with this owner, group and mode can only be changed by
+/// root, by user `me`, or by an administrator.
+fn only_ours_to_change(uid: u32, gid: u32, mode: u32, me: u32) -> bool {
+    (uid == 0 || uid == me)
+        && mode & 0o002 == 0
+        && (mode & 0o020 == 0 || gid == 0 || gid == ADMIN_GID)
+}
+
+/// Whether `program` is safe to run as this user: the binary (links followed), its
+/// folder and the folder that names it belong to root or the user and aren't writable
+/// by anyone else. Homebrew's prefix belongs to whoever installed it: on a shared Mac
+/// that may be another account, whose `rsync` must not run as this one.
+fn trusted_program(program: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let me = rustix::process::geteuid().as_raw();
+    let ok = |p: &Path| {
+        std::fs::metadata(p).is_ok_and(|m| only_ours_to_change(m.uid(), m.gid(), m.mode(), me))
+    };
+    let Ok(real) = std::fs::canonicalize(program) else {
+        return false;
+    };
+    [program.parent(), Some(real.as_path()), real.parent()]
+        .into_iter()
+        .all(|p| p.is_some_and(ok))
+}
+
 /// Which rsync implementation we are driving.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RsyncFlavor {
@@ -274,19 +304,33 @@ impl std::fmt::Debug for RsyncRunner {
 }
 
 impl RsyncRunner {
-    /// Pick the first existing binary of [`DEFAULT_RSYNC_PATHS`] and probe its version.
+    /// Pick the first existing binary of [`DEFAULT_RSYNC_PATHS`] that is safe to run
+    /// (see [`Self::detect_from`]) and probe its version.
     pub fn detect(runner: Arc<dyn CommandRunner>) -> Result<Self, ArchiveError> {
         let paths: Vec<PathBuf> = DEFAULT_RSYNC_PATHS.iter().map(PathBuf::from).collect();
         Self::detect_from(runner, &paths)
     }
 
+    /// The first of `candidates` that exists and that only root, the user or an
+    /// administrator can change (the binary and its folder): anything else is skipped,
+    /// so the system rsync is used instead of one another account could have replaced.
     pub fn detect_from(
         runner: Arc<dyn CommandRunner>,
         candidates: &[PathBuf],
     ) -> Result<Self, ArchiveError> {
         let program = candidates
             .iter()
-            .find(|p| p.is_file())
+            .filter(|p| p.is_file())
+            .find(|p| {
+                let trusted = trusted_program(p);
+                if !trusted {
+                    tracing::warn!(
+                        program = %p.display(),
+                        "rsync skipped: it or its folder can be changed by another account"
+                    );
+                }
+                trusted
+            })
             .cloned()
             .ok_or(ArchiveError::RsyncNotFound)?;
         let mut out = String::new();
@@ -351,6 +395,10 @@ impl RsyncRunner {
     ///   re-send (and trash) every file on targets with coarser timestamps.
     ///   Same-second sidecar edits are caught by the checksum pass instead.
     /// * rsync 3 only: `--info=progress2`.
+    /// * `--safe-links` (every pass): a link that points outside the session (an
+    ///   absolute one, or one that climbs out with `..`) is left out. The session
+    ///   folder can come from someone else, and such a link would otherwise sit in
+    ///   the archive pointing at whatever is at that path there.
     /// * `--` before the paths (every pass), so a path is never read as an option.
     pub fn args(
         &self,
@@ -405,6 +453,7 @@ impl RsyncRunner {
     ) -> Vec<OsString> {
         let mut a: Vec<OsString> = vec![
             "-rlt".into(),
+            "--safe-links".into(),
             "--no-owner".into(),
             "--no-group".into(),
             format!("--timeout={TIMEOUT_SECS}").into(),
@@ -443,6 +492,7 @@ impl RsyncRunner {
     ) -> Vec<OsString> {
         let mut a: Vec<OsString> = vec![
             "-rlt".into(),
+            "--safe-links".into(),
             "--no-owner".into(),
             "--no-group".into(),
             format!("--timeout={timeout_secs}").into(),
@@ -809,6 +859,61 @@ mod tests {
         ));
     }
 
+    /// Homebrew's prefix belongs to whoever installed it: an rsync that another
+    /// account (or anyone) can replace is passed over for the next candidate.
+    #[test]
+    fn detect_skips_a_binary_others_can_change() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let t = tempfile::tempdir().unwrap();
+        let chmod = |p: &Path, mode: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let (open, safe) = (t.path().join("open"), t.path().join("safe"));
+        std::fs::create_dir(&open).unwrap();
+        std::fs::create_dir(&safe).unwrap();
+        let (brew, sys) = (exe(&open, "rsync"), exe(&safe, "rsync"));
+        let detect = |c: &[PathBuf]| {
+            RsyncRunner::detect_from(Arc::new(FakeRunner::new("rsync  version 3.4.1")), c)
+                .map(|r| r.program().to_path_buf())
+        };
+        let both = [brew.clone(), sys.clone()];
+        assert_eq!(detect(&both).unwrap(), brew);
+        // Its folder is writable by everyone: anyone could put another rsync there.
+        chmod(&open, 0o777);
+        assert_eq!(detect(&both).unwrap(), sys);
+        assert!(matches!(
+            detect(std::slice::from_ref(&brew)),
+            Err(ArchiveError::RsyncNotFound)
+        ));
+        chmod(&open, 0o755);
+        // The binary itself is.
+        chmod(&brew, 0o757);
+        assert_eq!(detect(&both).unwrap(), sys);
+        chmod(&brew, 0o755);
+        // A link in a safe folder to a binary in an open one (Homebrew links
+        // `bin/rsync` into its Cellar).
+        let link = safe.join("linked");
+        std::os::unix::fs::symlink(&brew, &link).unwrap();
+        assert_eq!(detect(&[link.clone(), sys.clone()]).unwrap(), link);
+        chmod(&open, 0o777);
+        assert_eq!(detect(&[link.clone(), sys.clone()]).unwrap(), sys);
+        chmod(&open, 0o755);
+        assert!(!trusted_program(&t.path().join("missing")));
+        // Owner, group and mode: root or the user; group-writable only for the
+        // administrators (as Homebrew's folders are).
+        let me = std::fs::metadata(&safe).unwrap().uid();
+        assert!(only_ours_to_change(me, 20, 0o755, me));
+        assert!(only_ours_to_change(0, 0, 0o755, me));
+        assert!(only_ours_to_change(me, ADMIN_GID, 0o775, me));
+        assert!(only_ours_to_change(0, 0, 0o775, me));
+        assert!(!only_ours_to_change(me, 20, 0o775, me), "another group");
+        assert!(
+            !only_ours_to_change(me + 1, ADMIN_GID, 0o755, me),
+            "another account's"
+        );
+        assert!(!only_ours_to_change(me, ADMIN_GID, 0o777, me));
+    }
+
     #[test]
     fn detect_default_paths_finds_system_rsync() {
         // Every macOS has /usr/bin/rsync; Linux CI may not.
@@ -841,6 +946,7 @@ mod tests {
             a,
             [
                 "-rlt",
+                "--safe-links",
                 "--no-owner",
                 "--no-group",
                 "--timeout=60",
@@ -912,6 +1018,8 @@ mod tests {
             .map(|s| s.into_string().unwrap())
             .collect();
         assert!(!sn.iter().any(|x| x.starts_with("--backup")), "{sn:?}");
+        // No pass copies a link that points out of the session.
+        assert!(cs.contains(&"--safe-links".to_owned()) && sn.contains(&"--safe-links".to_owned()));
         let pos = |x: &str| sn.iter().position(|a| a == x).unwrap();
         assert!(pos("--exclude-from=/ex") < pos("--include=/.lt/index-snapshot.db"));
         assert!(pos("--include=/.lt/index-snapshot.db") < pos("--exclude=*"));

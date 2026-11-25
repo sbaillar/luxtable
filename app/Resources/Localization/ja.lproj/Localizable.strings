@@ -1117,6 +1117,7 @@
 "Enhance" = "強化";
 "Enter Full Screen" = "フルスクリーンにする";
 "Enter a name for the session." = "セッションの名前を入力してください。";
+"Enter the API key for this server: the saved key is only used with the server it was entered for." = "このサーバの API キーを入力してください：保存済みのキーは、入力時のサーバでのみ使用されます。";
 "Enter the access key ID and the secret access key." = "アクセスキー ID とシークレットアクセスキーを入力してください。";
 "Enter the bucket and its path." = "バケットとそのパスを入力してください。";
 "Enter the server address and an API key, then Save." = "サーバのアドレスと API キーを入力してから、“保存”をクリックしてください。";
@@ -1828,6 +1829,7 @@
 "Not read" = "未読み取り";
 "Not responding: the archive volume stopped answering. Retried when it's back." = "応答なし：アーカイブボリュームが応答しなくなりました。復旧したら再試行します。";
 "Not saved to disk" = "ディスクに保存されていません";
+"Not saved: plain http:// is only for a server on your own network. Use https:// for %@." = "保存されませんでした：暗号化されない http:// は、自分のネットワーク上のサーバにのみ使用できます。%@ には https:// を使用してください。";
 "Not set" = "未設定";
 "Not set up" = "未設定";
 "Not shown yet: %@" = "まだ表示されていません：%@";
@@ -2663,6 +2665,7 @@
 "This Mac's speech model doesn't support English, so voice commands are off." = "この Mac の音声モデルは英語に対応していないため、音声コマンドはオフです。";
 "This RAW file is damaged or incomplete — copy it from the card again." = "この RAW ファイルは破損しているか不完全です — カードからもう一度コピーしてください。";
 "This Session" = "このセッション";
+"This address is plain http: the API key isn't encrypted on the way. Use it only on your own network." = "このアドレスは暗号化されない http です：API キーは暗号化されずに送信されます。自分のネットワーク内でのみ使用してください。";
 "This blur uses a mode from a newer version of Luxtable: it shows no blur here. Pick Depth or Tilt-Shift to replace it." = "このぼかしは新しいバージョンの Luxtable のモードを使用しているため、ここではぼかしが表示されません。置き換えるには「深度」または「ティルトシフト」を選んでください。";
 "This build has no Google sign-in built in: add your own OAuth client ID first (see “How to set up”)." = "このビルドには Google サインインが組み込まれていません：先に独自の OAuth クライアント ID を追加してください（「設定方法」を参照）。";
 "This cheat sheet" = "このチートシート";

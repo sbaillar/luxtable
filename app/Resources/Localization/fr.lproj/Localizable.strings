@@ -1117,6 +1117,7 @@
 "Enhance" = "Améliorer";
 "Enter Full Screen" = "Activer le mode plein écran";
 "Enter a name for the session." = "Saisissez un nom pour la session.";
+"Enter the API key for this server: the saved key is only used with the server it was entered for." = "Saisissez la clé API de ce serveur : la clé enregistrée n’est utilisée qu’avec le serveur pour lequel elle a été saisie.";
 "Enter the access key ID and the secret access key." = "Saisissez l’identifiant de clé d’accès et la clé d’accès secrète.";
 "Enter the bucket and its path." = "Saisissez le compartiment et son chemin.";
 "Enter the server address and an API key, then Save." = "Saisissez l’adresse du serveur et une clé API, puis enregistrez.";
@@ -1828,6 +1829,7 @@
 "Not read" = "Non lu";
 "Not responding: the archive volume stopped answering. Retried when it's back." = "Ne répond pas : le volume d’archive a cessé de répondre. Nouvelle tentative à son retour.";
 "Not saved to disk" = "Non enregistré sur le disque";
+"Not saved: plain http:// is only for a server on your own network. Use https:// for %@." = "Non enregistré : http:// sans chiffrement est réservé à un serveur de votre propre réseau. Utilisez https:// pour %@.";
 "Not set" = "Non défini";
 "Not set up" = "Non configuré";
 "Not shown yet: %@" = "Pas encore affiché : %@";
@@ -2663,6 +2665,7 @@
 "This Mac's speech model doesn't support English, so voice commands are off." = "Le modèle vocal de ce Mac ne prend pas en charge l’anglais, les commandes vocales sont donc désactivées.";
 "This RAW file is damaged or incomplete — copy it from the card again." = "Ce fichier RAW est endommagé ou incomplet — copiez-le à nouveau depuis la carte.";
 "This Session" = "Cette session";
+"This address is plain http: the API key isn't encrypted on the way. Use it only on your own network." = "Cette adresse utilise http sans chiffrement : la clé API n’est pas chiffrée pendant le transfert. Ne l’utilisez que sur votre propre réseau.";
 "This blur uses a mode from a newer version of Luxtable: it shows no blur here. Pick Depth or Tilt-Shift to replace it." = "Ce flou utilise un mode d’une version plus récente de Luxtable : aucun flou n’est affiché ici. Choisissez Profondeur ou Tilt-Shift pour le remplacer.";
 "This build has no Google sign-in built in: add your own OAuth client ID first (see “How to set up”)." = "Cette version n’intègre pas de connexion Google : ajoutez d’abord votre propre identifiant client OAuth (voir « Comment configurer »).";
 "This cheat sheet" = "Cet aide-mémoire";

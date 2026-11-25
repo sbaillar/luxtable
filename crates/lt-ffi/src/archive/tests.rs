@@ -993,12 +993,217 @@ fn sessions_with_the_same_name_get_their_own_archive_folders() {
     let store = t.path().join("store");
     fs::create_dir_all(store.join(".lt")).unwrap();
     fs::write(store.join(IDENTITY_REL), b"{nope").unwrap();
-    let id = load_identity(&store).unwrap();
+    let id = load_identity(&store, None).unwrap();
     assert_eq!(id.id.len(), 16);
-    assert_eq!(load_identity(&store).unwrap(), id, "stable");
+    assert_eq!(load_identity(&store, None).unwrap(), id, "stable");
     let file = t.path().join("plain");
     fs::write(&file, b"x").unwrap();
-    assert!(load_identity(&file).is_err());
+    assert!(load_identity(&file, None).is_err());
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap().flatten() {
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            fs::copy(e.path(), &dest).unwrap();
+        }
+    }
+}
+
+/// A session folder duplicated in Finder carries the original's `.lt/archive.json`
+/// (its id and its archive folder) and its "archived" state. The copy is archived
+/// on its own, into its own folder: the original's archive is never written to.
+#[test]
+fn a_duplicated_session_folder_gets_its_own_archive() {
+    let t = tempfile::tempdir().unwrap();
+    let files = originals(t.path());
+    fs::create_dir_all(t.path().join("p1")).unwrap();
+    let a = internal_session(&t.path().join("p1"), "Trip", &files[..1]);
+    let target = t.path().join("target");
+    fs::create_dir_all(&target).unwrap();
+    let locks = t.path().join("locks");
+    let start = || {
+        manager(
+            config(&target, &locks),
+            Arc::new(real_check),
+            Arc::new(SystemRunner),
+            rsyncs()[0].clone(),
+        )
+    };
+    let m = start();
+    m.after_import(a.clone(), 1).unwrap();
+    wait("the original", 60, || {
+        runs(&m).iter().any(|r| r.outcome == "succeeded")
+    });
+    let a_root = PathBuf::from(a.root().unwrap());
+    let a_folder = m.status().unwrap().sessions[0]
+        .archive_folder
+        .clone()
+        .unwrap();
+    let a_id = load_identity(&a_root, None).unwrap();
+    assert_eq!(a_id.folder.as_deref(), Some(a_folder.as_str()));
+    assert!(m.shutdown(3000).unwrap());
+    drop(m);
+
+    // Duplicate it, then change the copy's original (so a shared archive folder
+    // would show: the archived file replaced, the old one in the trash).
+    let b_root = t.path().join("p2/Trip");
+    copy_dir(&a_root, &b_root);
+    let name = files[0].file_name().unwrap();
+    fs::write(b_root.join("Capture").join(name), b"THE COPY'S OWN").unwrap();
+    assert_eq!(
+        archived_as(&b_root).map(|(id, _)| id),
+        Some(a_id.id.clone()),
+        "as copied"
+    );
+    let b = block_on(open_session(
+        b_root.to_string_lossy().into_owned(),
+        CancelToken::new(),
+    ))
+    .unwrap();
+    let m = start();
+    assert!(m.register_session(a.clone()).unwrap());
+    // Only registered: its copied state said "archived", and it isn't.
+    assert!(m.register_session(b.clone()).unwrap());
+    let of = |m: &ArchiveManager, root: &Path| {
+        m.status()
+            .unwrap()
+            .sessions
+            .into_iter()
+            .find(|s| Path::new(&s.source) == root)
+            .unwrap()
+    };
+    assert_eq!(of(&m, &b_root).last_success_ms, None);
+    assert!(of(&m, &a_root).last_success_ms.is_some());
+    wait("the copy", 60, || of(&m, &b_root).last_success_ms.is_some());
+    let b_folder = of(&m, &b_root).archive_folder.unwrap();
+    assert_ne!(b_folder, a_folder, "two archives, never one");
+    let b_id = load_identity(&b_root, None).unwrap();
+    assert_ne!(b_id.id, a_id.id);
+    assert_eq!(b_id.folder.as_deref(), Some(b_folder.as_str()));
+    assert_eq!(load_identity(&a_root, None).unwrap(), a_id, "untouched");
+    // The original's archive is as it was: nothing replaced, nothing in its trash.
+    assert_eq!(
+        fs::read(target.join(&a_folder).join("Capture").join(name)).unwrap(),
+        fs::read(&files[0]).unwrap()
+    );
+    let trash = target.join(&a_folder).join(".lt-archive-trash");
+    let trashed: usize = fs::read_dir(&trash).map_or(0, |rd| {
+        rd.flatten()
+            .map(|e| fs::read_dir(e.path()).unwrap().count())
+            .sum()
+    });
+    assert_eq!(trashed, 0, "nothing of the original's was replaced");
+    assert_eq!(
+        fs::read(target.join(&b_folder).join("Capture").join(name)).unwrap(),
+        b"THE COPY'S OWN"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join(&a_folder).join(lt_archive::ARCHIVE_OWNER_FILE)).unwrap(),
+        a_id.id
+    );
+    assert!(m.shutdown(3000).unwrap());
+    // A relaunch changes nothing: each keeps its id and folder.
+    assert_eq!(load_identity(&b_root, Some(&locks)).unwrap(), b_id);
+    assert_eq!(load_identity(&a_root, Some(&locks)).unwrap(), a_id);
+}
+
+/// Whose an archive id is: the store this Mac has it recorded for. A copy of that
+/// store gets its own; a store that moved keeps it.
+#[test]
+fn an_archive_id_belongs_to_one_store() {
+    let t = tempfile::tempdir().unwrap();
+    let homes = t.path().join("support/locks");
+    let store = |name: &str| {
+        let s = t.path().join(name);
+        fs::create_dir_all(s.join(".lt")).unwrap();
+        s
+    };
+    let a = store("A");
+    let id = load_identity(&a, Some(&homes)).unwrap();
+    let mut with_folder = id.clone();
+    with_folder.folder = Some("A (1234)".into());
+    save_identity(&a, &with_folder).unwrap();
+    assert_eq!(load_identity(&a, Some(&homes)).unwrap(), with_folder);
+    // Another spelling of the same folder is the same store.
+    let alias = t.path().join("alias");
+    std::os::unix::fs::symlink(&a, &alias).unwrap();
+    assert_eq!(load_identity(&alias, Some(&homes)).unwrap(), with_folder);
+    assert_eq!(load_identity(&a, Some(&homes)).unwrap(), with_folder);
+    // A copy, while the original is there: its own id, no archive folder.
+    let b = store("B");
+    fs::copy(a.join(IDENTITY_REL), b.join(IDENTITY_REL)).unwrap();
+    let (theirs, copied) = settle_home(&homes, &b, read_identity(&b).unwrap().unwrap()).unwrap();
+    assert!(copied);
+    assert_ne!(theirs.id, with_folder.id);
+    assert_eq!(theirs.folder, None);
+    assert_eq!(read_identity(&b).unwrap(), Some(theirs.clone()), "saved");
+    assert_eq!(
+        load_identity(&b, Some(&homes)).unwrap(),
+        theirs,
+        "and stays"
+    );
+    assert_eq!(load_identity(&a, Some(&homes)).unwrap(), with_folder);
+    // Moved (to another disk, say: the old folder is gone): it keeps its archive.
+    let moved = t.path().join("Moved");
+    fs::rename(&a, &moved).unwrap();
+    assert_eq!(load_identity(&moved, Some(&homes)).unwrap(), with_folder);
+    // A copy made before the move, opened after it, is still a copy.
+    let late = store("Late");
+    fs::copy(moved.join(IDENTITY_REL), late.join(IDENTITY_REL)).unwrap();
+    let got = load_identity(&late, Some(&homes)).unwrap();
+    assert_ne!(got.id, with_folder.id);
+    assert_eq!(got.folder, None);
+    // The recorded home holds another id now: not a copy of it.
+    let c = store("C");
+    let c_id = load_identity(&c, Some(&homes)).unwrap();
+    let d = store("D");
+    fs::copy(c.join(IDENTITY_REL), d.join(IDENTITY_REL)).unwrap();
+    fs::remove_file(c.join(IDENTITY_REL)).unwrap();
+    assert_ne!(load_identity(&c, Some(&homes)).unwrap().id, c_id.id);
+    assert_eq!(load_identity(&d, Some(&homes)).unwrap().id, c_id.id);
+    // A record that can't be kept only loses the check.
+    let file = t.path().join("file");
+    fs::write(&file, b"x").unwrap();
+    let e = store("E");
+    let e_id = load_identity(&e, Some(&file)).unwrap();
+    let f = store("F");
+    fs::copy(e.join(IDENTITY_REL), f.join(IDENTITY_REL)).unwrap();
+    assert_eq!(load_identity(&f, Some(&file)).unwrap().id, e_id.id);
+}
+
+/// `.lt/archive.json` comes with the session folder: only a hex id and a plain
+/// folder name are taken from it.
+#[test]
+fn an_identity_file_is_not_taken_on_its_word() {
+    let t = tempfile::tempdir().unwrap();
+    let store = t.path().join("S");
+    fs::create_dir_all(store.join(".lt")).unwrap();
+    let write = |json: &str| fs::write(store.join(IDENTITY_REL), json).unwrap();
+    write(r#"{"id":"abc123","folder":"Trip (abc123)"}"#);
+    assert_eq!(
+        archived_as(&store),
+        Some(("abc123".into(), "Trip (abc123)".into()))
+    );
+    for folder in ["../Other", "/Volumes/photos", "a/b", "..", "."] {
+        write(&format!(r#"{{"id":"abc123","folder":"{folder}"}}"#));
+        assert_eq!(archived_as(&store), None, "{folder}");
+        let id = load_identity(&store, None).unwrap();
+        assert_eq!((id.id.as_str(), id.folder), ("abc123", None), "{folder}");
+    }
+    for id in ["", "../x", "not hex"] {
+        write(&format!(r#"{{"id":"{id}","folder":"Trip"}}"#));
+        assert_eq!(archived_as(&store), None, "{id}");
+    }
+    assert_eq!(read_identity(&store).unwrap(), None);
+    // Not a regular file of a sane size: no identity (a new one is made).
+    write(&"x".repeat(IDENTITY_READ_MAX as usize + 1));
+    assert_eq!(read_identity(&store).unwrap(), None);
+    assert_eq!(load_identity(&store, None).unwrap().id.len(), 16);
+    assert_eq!(archived_as(&t.path().join("missing")), None);
 }
 
 /// A-H4: a settings change keeps the failure state (last error, failures,
