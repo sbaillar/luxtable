@@ -1,3 +1,4 @@
+import CryptoKit
 import LuxtableCore
 import Foundation
 import Testing
@@ -67,12 +68,20 @@ import Testing
         var revealed: [URL] { lock.withLock { _revealed } }
         var terminated: Int { lock.withLock { _terminated } }
 
-        func tools(signature: String? = nil) -> UpdateTools {
-            UpdateTools(unzip: UpdateTools.live.unzip,
-                        verifySignature: { _ in if let signature { throw UpdateError(signature) } },
-                        spawn: { s, a in self.lock.withLock { self._spawned.append((s, a)) } },
-                        reveal: { u in self.lock.withLock { self._revealed.append(u) } },
-                        terminate: { self.lock.withLock { self._terminated += 1 } })
+        /// `releaseSigned`: what the signer check answers. `liveChecks`: the real signature
+        /// and signer checks (codesign) instead.
+        func tools(signature: String? = nil, releaseSigned: Bool = true, liveChecks: Bool = false) -> UpdateTools {
+            var t = UpdateTools(unzip: UpdateTools.live.unzip,
+                                verifySignature: { _ in if let signature { throw UpdateError(signature) } },
+                                spawn: { s, a in self.lock.withLock { self._spawned.append((s, a)) } },
+                                reveal: { u in self.lock.withLock { self._revealed.append(u) } },
+                                terminate: { self.lock.withLock { self._terminated += 1 } })
+            t.satisfies = { _, _ in releaseSigned }
+            if liveChecks {
+                t.verifySignature = UpdateTools.live.verifySignature
+                t.satisfies = UpdateTools.live.satisfies
+            }
+            return t
         }
     }
 
@@ -98,8 +107,8 @@ import Testing
         func advance(hours: Double) { lock.withLock { t += hours * 3600 } }
     }
 
-    static func temp(_ name: String) -> URL {
-        let u = FileManager.default.temporaryDirectory.appendingPathComponent("lt-upd-\(name)-\(UUID())", isDirectory: true)
+    static func temp(_ name: String, under parent: URL = FileManager.default.temporaryDirectory) -> URL {
+        let u = parent.appendingPathComponent("lt-upd-\(name)-\(UUID())", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }
@@ -111,9 +120,11 @@ import Testing
         return d
     }
 
-    /// A fake app bundle: Info.plist with `id` and `version`, a script for an executable.
+    /// A fake app bundle: Info.plist with `id` and `version`, a script for an executable
+    /// (`binary`: a real program instead, which carries its signature inside like Luxtable's).
     @discardableResult
-    static func fakeApp(at url: URL, id: String = "app.test.luxtable", version: String, marker: String = "") throws -> URL {
+    static func fakeApp(at url: URL, id: String = "app.test.luxtable", version: String, marker: String = "",
+                        binary: Bool = false) throws -> URL {
         let fm = FileManager.default
         try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
         let plist: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version,
@@ -121,16 +132,101 @@ import Testing
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: url.appendingPathComponent("Contents/Info.plist"))
         let exe = url.appendingPathComponent("Contents/MacOS/Luxtable")
-        try Data("#!/bin/sh\n# \(marker)\nexit 0\n".utf8).write(to: exe)
+        if binary {
+            try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: exe)
+        } else {
+            try Data("#!/bin/sh\n# \(marker)\nexit 0\n".utf8).write(to: exe)
+        }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
         return url
     }
 
-    /// A zip of a fake app, made the way releases are (`ditto -c -k --keepParent`).
-    static func zipOfApp(id: String = "app.test.luxtable", version: String) async throws -> Data {
+    /// Runs a program to its end; fails the test (with what it wrote to stderr) unless it exits 0.
+    @discardableResult
+    static func sh(_ executable: String, _ arguments: [String]) async throws -> String {
+        let (status, err) = try await UpdateTools.run(executable, arguments)
+        guard status == 0 else { throw UpdateError("\(executable) \(arguments.joined(separator: " ")): \(status) \(err)") }
+        return err
+    }
+
+    /// A program's exit status and what it wrote to stdout.
+    static func output(_ executable: String, _ arguments: [String]) throws -> (Int32, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = arguments
+        let out = Pipe()
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    static func adHocSign(_ app: URL) async throws {
+        try await sh("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
+    }
+
+    /// A throwaway self-signed code-signing identity, made the way
+    /// `scripts/make-signing-identity.sh` makes Luxtable's, but in its own keychain file under
+    /// `dir`: never the login keychain, never the keychain search list, and trusted by nothing
+    /// (as Luxtable's certificate is on a user's Mac).
+    struct Identity {
+        let keychain: URL
+        let sha1: String
+        let sha256: String
+        var signer: UpdateSigner { .certificate(sha1: sha1, sha256: sha256) }
+
+        static func make(in dir: URL, name: String = "Luxtable Test Signer") async throws -> Identity {
+            let file = { (n: String) in dir.appendingPathComponent(n).path }
+            try Data("""
+                [req]
+                distinguished_name = dn
+                x509_extensions = ext
+                prompt = no
+                [dn]
+                CN = \(name)
+                [ext]
+                basicConstraints = critical,CA:false
+                keyUsage = critical,digitalSignature
+                extendedKeyUsage = critical,codeSigning
+
+                """.utf8).write(to: dir.appendingPathComponent("openssl.cnf"))
+            let ssl = "/usr/bin/openssl"
+            try await UpdaterTests.sh(ssl, ["req", "-x509", "-newkey", "rsa:2048", "-passout", "pass:test", "-days", "2",
+                                            "-config", file("openssl.cnf"), "-keyout", file("key.pem"), "-out", file("cert.pem")])
+            let p12 = ["pkcs12", "-export", "-inkey", file("key.pem"), "-passin", "pass:test", "-in", file("cert.pem"),
+                       "-name", name, "-passout", "pass:test", "-out", file("id.p12")]
+            if try await UpdateTools.run(ssl, p12 + ["-legacy"]).0 != 0 { try await UpdaterTests.sh(ssl, p12) }
+            try await UpdaterTests.sh(ssl, ["x509", "-in", file("cert.pem"), "-outform", "DER", "-out", file("cert.der")])
+            let der = try Data(contentsOf: dir.appendingPathComponent("cert.der"))
+            let hex = { (d: any Sequence<UInt8>) in d.map { String(format: "%02x", $0) }.joined() }
+            let keychain = dir.appendingPathComponent("test.keychain-db")
+            let security = "/usr/bin/security"
+            try await UpdaterTests.sh(security, ["create-keychain", "-p", "test", keychain.path])
+            try await UpdaterTests.sh(security, ["set-keychain-settings", keychain.path]) // never locks itself
+            try await UpdaterTests.sh(security, ["import", file("id.p12"), "-k", keychain.path, "-P", "test", "-T", "/usr/bin/codesign"])
+            // No "allow codesign to use this key?" prompt.
+            try await UpdaterTests.sh(security, ["set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", "test", keychain.path])
+            return Identity(keychain: keychain, sha1: hex(Insecure.SHA1.hash(data: der)), sha256: hex(SHA256.hash(data: der)))
+        }
+
+        /// Signs like `scripts/build-app.sh` does; `team`: with that TeamIdentifier claimed.
+        func sign(_ app: URL, team: String? = nil) async throws {
+            try await UpdaterTests.sh("/usr/bin/codesign", ["--force", "--options", "runtime", "--sign", sha1, "--keychain", keychain.path,
+                                                            "--timestamp=none"] + (team.map { ["--team-identifier", $0] } ?? []) + [app.path])
+        }
+    }
+
+    /// A zip of a fake app, made the way releases are (`ditto -c -k --keepParent`);
+    /// `prepare` gets the app before it is zipped (to sign it).
+    static func zipOfApp(id: String = "app.test.luxtable", version: String, binary: Bool = false,
+                         prepare: (URL) async throws -> Void = { _ in }) async throws -> Data {
         let dir = temp("zip")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let app = try fakeApp(at: dir.appendingPathComponent("Luxtable.app"), id: id, version: version)
+        let app = try fakeApp(at: dir.appendingPathComponent("Luxtable.app"), id: id, version: version, binary: binary)
+        try await prepare(app)
         let zip = dir.appendingPathComponent("a.zip")
         let (status, err) = try await UpdateTools.run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app.path, zip.path])
         #expect(status == 0, "\(err)")
@@ -155,7 +251,8 @@ import Testing
 
     /// An updater for an app installed at `<tmp>/Applications/Luxtable.app`, version `current`.
     static func rig(current: String = "0.1.18", feed data: Data? = nil, downloader: (any ModelDownloader)? = nil,
-                    signature: String? = nil) throws -> Rig {
+                    signature: String? = nil, releaseSigned: Bool = true, liveChecks: Bool = false,
+                    signers: [UpdateSigner] = ReleaseSigners.accepted) throws -> Rig {
         let base = temp("rig")
         let support = base.appendingPathComponent("Support", isDirectory: true)
         let installed = try fakeApp(at: base.appendingPathComponent("Applications/Luxtable.app"), version: current, marker: "old")
@@ -164,23 +261,28 @@ import Testing
         let clock = Clock()
         let u = Updater(host: .init(bundle: installed, identifier: "app.test.luxtable", version: AppVersion(current)!),
                         defaults: defaults(), support: support, feed: feed,
-                        downloader: downloader ?? Serves(data: Data()), tools: system.tools(signature: signature),
-                        now: { clock.now })
+                        downloader: downloader ?? Serves(data: Data()),
+                        tools: system.tools(signature: signature, releaseSigned: releaseSigned, liveChecks: liveChecks),
+                        signers: signers, now: { clock.now })
         return Rig(updater: u, support: support, installed: installed, system: system, feed: feed, clock: clock)
     }
 
-    /// A rig whose feed offers `version` as a real zip of a fake app with matching digest.
+    /// A rig whose feed offers `version` as a real zip of a fake app with matching digest
+    /// (`zip`: that zip instead).
     static func downloadRig(version: String = "0.1.19", id: String = "app.test.luxtable", zipVersion: String? = nil,
-                            digest: String? = nil, size: Int64? = nil, signature: String? = nil,
+                            digest: String? = nil, size: Int64? = nil, signature: String? = nil, releaseSigned: Bool = true,
+                            zip given: Data? = nil, liveChecks: Bool = false, signers: [UpdateSigner] = ReleaseSigners.accepted,
                             downloader: (any ModelDownloader)? = nil) async throws -> Rig {
-        let zip = try await zipOfApp(id: id, version: zipVersion ?? version)
+        let zip: Data
+        if let given { zip = given } else { zip = try await zipOfApp(id: id, version: zipVersion ?? version) }
         let entry: [String: Any] = ["tag_name": "v\(version)", "prerelease": false, "draft": false,
                                     "body": "## What's new\n\n- New things.\n",
                                     "assets": [["name": "Luxtable-\(version)-macos-arm64.zip", "size": size ?? Int64(zip.count),
                                                 "digest": "sha256:\(try digest ?? sha(zip))",
                                                 "browser_download_url": "https://github.com/sbaillar/luxtable/releases/download/v\(version)/Luxtable.zip"]]]
         let feed = try JSONSerialization.data(withJSONObject: [entry])
-        let r = try rig(feed: feed, downloader: downloader ?? Serves(data: zip), signature: signature)
+        let r = try rig(feed: feed, downloader: downloader ?? Serves(data: zip), signature: signature,
+                        releaseSigned: releaseSigned, liveChecks: liveChecks, signers: signers)
         await r.updater.check(manual: true)
         return r
     }
@@ -455,6 +557,9 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: ready.appendingPathComponent("Contents/Info.plist").path))
         // Only the verified app is left: no zip, no staging folder.
         #expect(try FileManager.default.contentsOfDirectory(atPath: r.support.appendingPathComponent("Updates").path) == ["Ready"])
+        // The folder the download was unpacked in and the update waits in: this user's only.
+        let mode = try FileManager.default.attributesOfItem(atPath: r.support.appendingPathComponent("Updates").path)[.posixPermissions]
+        #expect((mode as? NSNumber)?.intValue == 0o700)
         #expect(r.system.terminated == 0, "Download only: nothing quits")
         #expect(UpdateText.status(u) == "Luxtable 0.1.19 installs when you quit.")
         // A check meanwhile keeps the ready update.
@@ -480,6 +585,7 @@ import Testing
         ("identifier", "The download isn’t Luxtable (its identifier is “com.example.other”). Nothing was installed."),
         ("version", "The download is version “0.1.20”, not 0.1.19. Nothing was installed."),
         ("signature", "The downloaded app’s signature doesn’t check out: invalid signature"),
+        ("signer", "The download isn’t signed the way this copy of Luxtable is. Nothing was installed."),
         ("size", "The download isn’t the expected size. Nothing was installed."),
         ("download", "The update couldn’t be downloaded: HTTP 404 for Luxtable.zip"),
     ])
@@ -495,6 +601,7 @@ import Testing
         case "identifier": try await Self.downloadRig(id: "com.example.other")
         case "version": try await Self.downloadRig(zipVersion: "0.1.20")
         case "signature": try await Self.downloadRig(signature: "The downloaded app’s signature doesn’t check out: invalid signature")
+        case "signer": try await Self.downloadRig(releaseSigned: false)
         case "size": try await Self.downloadRig(size: Int64(zip.count) + 10)
         default: try await Self.downloadRig(downloader: Fails())
         }
@@ -554,8 +661,10 @@ import Testing
         u.applicationWillTerminate(pid: 4242)
         let (script, args) = try #require(r.system.spawned.first)
         #expect(script == UpdateTools.relauncher)
+        // With what the update must still be when it is installed: the signer and the version.
         #expect(args == ["4242", r.installed.path, u.readyApp!.path,
-                         r.support.appendingPathComponent("Previous Version/Luxtable.app").path, "0", "/usr/bin/open"])
+                         r.support.appendingPathComponent("Previous Version/Luxtable.app").path, "0", "/usr/bin/open",
+                         ReleaseSigners.requirement(identifier: "app.test.luxtable", signers: ReleaseSigners.accepted), "0.1.19"])
         let saved = try #require(ResumeStore(url: r.support.appendingPathComponent("resume.json")).consume())
         #expect(saved.focusedName == "DSC01234.ARW")
         #expect(saved.updatedTo == "0.1.19")
@@ -817,9 +926,21 @@ import Testing
 
     // MARK: - The relauncher, for real
 
+    /// What an ad-hoc signed fake app satisfies (`adHocSign`): the relauncher tests' stand-in
+    /// for `ReleaseSigners.requirement`.
+    static let fakeRequirement = "identifier \"app.test.luxtable\""
+
     /// Runs the relauncher like the app does, against temp folders; returns its exit status
-    /// and what the opener was asked to open.
-    static func runRelauncher(old: URL, new: URL, backup: URL, relaunch: Bool, in dir: URL) async throws -> (Int32, String) {
+    /// and what the opener was asked to open. Its `PATH` has only programs that must not run.
+    static func runRelauncher(old: URL, new: URL, backup: URL, relaunch: Bool, in dir: URL,
+                              requirement: String = fakeRequirement, version: String = "0.1.19") async throws -> (Int32, String) {
+        let planted = dir.appendingPathComponent("planted")
+        try FileManager.default.createDirectory(at: planted, withIntermediateDirectories: true)
+        for tool in ["mv", "rm", "mkdir", "sleep", "dirname", "basename", "codesign", "plutil"] {
+            let t = planted.appendingPathComponent(tool)
+            try Data("#!/bin/sh\n: > \"$0.ran\"\nexit 1\n".utf8).write(to: t)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: t.path)
+        }
         let log = dir.appendingPathComponent("opened.log")
         let opener = dir.appendingPathComponent("opener")
         // Logs next to itself (the folder's name has quotes and a `$` in it).
@@ -829,10 +950,14 @@ import Testing
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["0.3"]
         try sleeper.run()
-        let (status, _) = try await UpdateTools.run("/bin/sh", ["-c", UpdateTools.relauncher, "luxtable-update",
-                                                                String(sleeper.processIdentifier), old.path, new.path, backup.path,
-                                                                relaunch ? "1" : "0", opener.path])
+        let (status, _) = try await UpdateTools.run("/usr/bin/env", ["PATH=\(planted.path)", "/bin/sh", "-c", UpdateTools.relauncher,
+                                                                     "luxtable-update", String(sleeper.processIdentifier), old.path,
+                                                                     new.path, backup.path, relaunch ? "1" : "0", opener.path,
+                                                                     requirement, version])
         #expect(!sleeper.isRunning, "it waited for the app to exit")
+        let ran = try FileManager.default.contentsOfDirectory(atPath: planted.path).filter { $0.hasSuffix(".ran") }
+        #expect(ran.isEmpty, "only the system's tools, whatever PATH says: \(ran)")
+        try FileManager.default.removeItem(at: planted)
         return (status, (try? String(contentsOf: log, encoding: .utf8)) ?? "")
     }
 
@@ -846,6 +971,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let old = try Self.fakeApp(at: dir.appendingPathComponent("My Apps/Luxtable.app"), version: "0.1.18", marker: "old")
         let new = try Self.fakeApp(at: dir.appendingPathComponent("Support/Updates/Ready/Luxtable.app"), version: "0.1.19", marker: "new")
+        try await Self.adHocSign(new)
         let backup = dir.appendingPathComponent("Support/Previous Version/Luxtable.app")
         try Self.fakeApp(at: backup, version: "0.1.17", marker: "older")
         let (status, opened) = try await Self.runRelauncher(old: old, new: new, backup: backup, relaunch: true, in: dir)
@@ -869,6 +995,7 @@ import Testing
         }
         let old = try Self.fakeApp(at: dir.appendingPathComponent("Applications/Luxtable.app"), version: "0.1.18", marker: "old")
         let new = try Self.fakeApp(at: dir.appendingPathComponent("Ready/Luxtable.app"), version: "0.1.19", marker: "new")
+        try await Self.adHocSign(new)
         try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
         let backup = locked.appendingPathComponent("Previous Version/Luxtable.app")
@@ -907,15 +1034,47 @@ import Testing
         #expect(Self.marker(old) == "# old")
     }
 
+    /// The update waited in the support folder since it was verified, perhaps for days. What
+    /// is there when the app quits is checked again, and only that update is installed: not a
+    /// changed one, not an older release put in its place, not one by another signer.
+    @Test(arguments: ["changed", "unsigned", "older", "signer"])
+    func theRelauncherInstallsOnlyTheUpdateThatWasVerified(_ c: String) async throws {
+        let dir = Self.temp("recheck")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = try Self.fakeApp(at: dir.appendingPathComponent("Applications/Luxtable.app"), version: "0.1.18", marker: "old")
+        let new = try Self.fakeApp(at: dir.appendingPathComponent("Ready/Luxtable.app"), version: c == "older" ? "0.1.17" : "0.1.19",
+                                   marker: "new")
+        if c != "unsigned" { try await Self.adHocSign(new) }
+        if c == "changed" {
+            try Data("#!/bin/sh\n# swapped\nexit 0\n".utf8).write(to: new.appendingPathComponent("Contents/MacOS/Luxtable"))
+        }
+        let backup = dir.appendingPathComponent("Previous Version/Luxtable.app")
+        // "signer": validly signed, but not by a release signer.
+        let requirement = c == "signer" ? ReleaseSigners.requirement(identifier: "app.test.luxtable", signers: ReleaseSigners.accepted)
+            : Self.fakeRequirement
+        let (status, opened) = try await Self.runRelauncher(old: old, new: new, backup: backup, relaunch: true, in: dir,
+                                                            requirement: requirement)
+        #expect(status == 7)
+        #expect(Self.marker(old) == "# old", "the installed app is untouched")
+        #expect(!FileManager.default.fileExists(atPath: backup.path))
+        #expect(opened == old.path + "\n", "and reopened")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: old.deletingLastPathComponent().path) == ["Luxtable.app"],
+                "the refused copy isn't left next to the app")
+    }
+
     @Test func theRelauncherRefusesEmptyOrOddArguments() async throws {
-        for args in [["1", "", "/b.app", "/c.app", "0", "/usr/bin/true"], ["1", "/a.app", "/b.app", "", "0", "/usr/bin/true"],
-                     ["1", "/a.app", "/b.app", "/", "0", "/usr/bin/true"]] {
+        let rest = ["0", "/usr/bin/true", Self.fakeRequirement, "1.0.0"]
+        for args in [["1", "", "/b.app", "/c.app"] + rest, ["1", "/a.app", "/b.app", ""] + rest, ["1", "/a.app", "/b.app", "/"] + rest,
+                     // Without what to check the update against, nothing is installed.
+                     ["1", "/a.app", "/b.app", "/c.app", "0", "/usr/bin/true"],
+                     ["1", "/a.app", "/b.app", "/c.app", "0", "/usr/bin/true", "", "1.0.0"],
+                     ["1", "/a.app", "/b.app", "/c.app", "0", "/usr/bin/true", Self.fakeRequirement, ""]] {
             let (status, _) = try await UpdateTools.run("/bin/sh", ["-c", UpdateTools.relauncher, "luxtable-update"] + args)
             #expect(status == 2, "\(args)")
         }
         // Every path variable is used quoted.
         let s = UpdateTools.relauncher
-        for v in ["old", "new", "backup", "pid", "opener", "relaunch"] {
+        for v in ["old", "new", "backup", "pid", "opener", "relaunch", "req", "version"] {
             let uses = s.components(separatedBy: "$\(v)").count - 1
             let quoted = s.components(separatedBy: "\"$\(v)\"").count - 1
             #expect(uses == quoted, "$\(v) unquoted")
@@ -939,8 +1098,13 @@ import Testing
         let (signed, _) = try await UpdateTools.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
         #expect(signed == 0)
         try await UpdateTools.live.verifySignature(app)
+        // Who signed it is a code requirement: this one says no more than which app it is.
+        #expect(try await UpdateTools.live.satisfies(app, Self.fakeRequirement))
+        #expect(try await !UpdateTools.live.satisfies(app, "identifier \"com.example.other\""))
+        #expect(try await !UpdateTools.live.satisfies(app, "not a requirement"))
         try Data("#!/bin/sh\nexit 1\n".utf8).write(to: app.appendingPathComponent("Contents/MacOS/Luxtable"))
         await #expect(throws: UpdateError.self) { try await UpdateTools.live.verifySignature(app) }
+        #expect(try await !UpdateTools.live.satisfies(app, Self.fakeRequirement), "a changed app satisfies nothing")
         // The relauncher's launcher: /bin/sh -c with the paths as arguments, not waited for.
         let mark = dir.appendingPathComponent("spawned it")
         try UpdateTools.live.spawn("printf '%s' \"$2\" > \"$1\"", [mark.path, "a b"])
@@ -956,50 +1120,173 @@ import Testing
         let rel = UpdateRelease(version: AppVersion("1.0.0")!, isPrerelease: false, notes: [], page: nil,
                                 asset: .init(name: "z.zip", url: URL(string: "https://x.invalid/z.zip")!, size: 4, sha256: ""))
         await #expect(throws: UpdateError("The download doesn’t contain Luxtable.")) {
-            try await Updater.verify(zip: z, in: two, release: rel, identifier: "app.test.luxtable", running: dir,
-                                     tools: tools)
+            try await Updater.verify(zip: z, in: two, release: rel, identifier: "app.test.luxtable",
+                                     requirement: Self.fakeRequirement, tools: tools)
         }
     }
 
-    @Test func anUpdateMustBeSignedLikeTheRunningApp() async throws {
-        let teamA = CodeSigner.team("AAAA"), teamB = CodeSigner.team("BBBB")
-        let certA = CodeSigner.certificate(Data([1])), certB = CodeSigner.certificate(Data([2]))
-        #expect(teamA.accepts(teamA) && certA.accepts(certA))
-        #expect(!teamA.accepts(teamB) && !teamA.accepts(.adHoc) && !teamA.accepts(certA))
-        #expect(!certA.accepts(certB) && !certA.accepts(.adHoc) && !certA.accepts(teamA))
-        #expect(CodeSigner.adHoc.accepts(.adHoc) && CodeSigner.adHoc.accepts(teamA), "an ad-hoc app has nothing to pin")
-        #expect(CodeSigner.signer(team: "T", leaf: Data([1])) == .team("T"))
-        #expect(CodeSigner.signer(team: "", leaf: Data([1])) == .certificate(Data([1])))
-        #expect(CodeSigner.signer(team: nil, leaf: nil) == .adHoc)
-        // Real signatures: Apple's own binaries have a certificate; an ad-hoc signed copy has none.
+    // MARK: - Who signed it
+
+    static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..").standardizedFileURL
+    static let signerScript = repo.appendingPathComponent("scripts/release-signer.sh").path
+
+    /// Installed copies accept updates only from the signers they were built with. This pins
+    /// the pin: `ReleaseSigners.current` changes only by the rotation in docs/RELEASING.md
+    /// (the new signer ships as `next` first), or every copy in use stops updating.
+    @Test func theReleaseSignerIsTheOneInstalledCopiesWereBuiltWith() throws {
+        let cert = UpdateSigner.certificate(sha1: "3c35503f1b6808598f63c7213ad928cdb8101640",
+                                            sha256: "a512eba88e762e5532b0f8a3a2421b01167ef5b1131b56d704c2ce06b3ae536b")
+        #expect(ReleaseSigners.current == cert)
+        #expect(ReleaseSigners.next == nil)
+        #expect(ReleaseSigners.accepted == [cert])
+        let own = "identifier \"app.luxtable.Luxtable\" and ((certificate leaf = H\"3c35503f1b6808598f63c7213ad928cdb8101640\"))"
+        #expect(ReleaseSigners.requirement(identifier: "app.luxtable.Luxtable", signers: ReleaseSigners.accepted) == own)
+        // A Developer ID is Apple's anchor and marker fields with the team, not the team alone;
+        // a next signer is accepted beside the current one.
+        let team = UpdateSigner.developerID(team: "ABCDE12345")
+        #expect(team.requirement == "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+            + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"ABCDE12345\"")
+        #expect(ReleaseSigners.requirement(identifier: "a.b", signers: [cert, team])
+                == "identifier \"a.b\" and ((\(cert.requirement)) or (\(team.requirement)))")
+        // scripts/release.sh checks a build against the same text, read from the same file.
+        #expect(try Self.output(Self.signerScript, ["requirement", "app.luxtable.Luxtable"]).1 == own + "\n")
+        let dir = Self.temp("pins")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let other = dir.appendingPathComponent("Signers.swift")
+        try Data("enum ReleaseSigners {\n    public static let current = UpdateSigner.developerID(team: \"ABCDE12345\")\n}\n".utf8).write(to: other)
+        #expect(try Self.output(Self.signerScript, ["-f", other.path, "requirement", "a.b"]).1
+                == ReleaseSigners.requirement(identifier: "a.b", signers: [team]) + "\n")
+        // A file it can't read a signer from, and a signer the keychain has no identity for: errors.
+        try Data("enum ReleaseSigners {}\n".utf8).write(to: other)
+        #expect(try Self.output(Self.signerScript, ["-f", other.path, "requirement", "a.b"]).0 == 1)
+        try Data("static let current = UpdateSigner.certificate(sha1: \"\(String(repeating: "0", count: 40))\", sha256: \"\(String(repeating: "0", count: 64))\")\n".utf8)
+            .write(to: other)
+        #expect(try Self.output(Self.signerScript, ["-f", other.path, "identity"]).0 == 1)
+        #expect(try Self.output(Self.signerScript, ["nonsense"]).0 == 2)
+    }
+
+    @Test func theSignerCheckDecidesWhetherADownloadIsInstalled() async throws {
         let dir = Self.temp("signers")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let copy = dir.appendingPathComponent("true")
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: copy)
-        let (signed, _) = try await UpdateTools.run("/usr/bin/codesign", ["--force", "--sign", "-", copy.path])
-        #expect(signed == 0)
-        #expect(try CodeSigner.of(copy) == .adHoc)
-        if case .certificate = try CodeSigner.of(URL(fileURLWithPath: "/usr/bin/true")) {} else {
-            Issue.record("an Apple binary has a certificate")
-        }
-        #expect(throws: UpdateError.self) { try CodeSigner.of(dir.appendingPathComponent("missing")) }
-        // The download is checked against the running app's signer.
         let zip = dir.appendingPathComponent("u.zip")
         try await Self.zipOfApp(version: "1.0.0").write(to: zip)
         let size = Int64(try Data(contentsOf: zip).count)
         let rel = UpdateRelease(version: AppVersion("1.0.0")!, isPrerelease: false, notes: [], page: nil,
                                 asset: .init(name: "u.zip", url: URL(string: "https://github.com/x/u.zip")!, size: size, sha256: ""))
-        let running = dir.appendingPathComponent("Running.app")
+        let asked = Counter()
         var tools = System().tools()
-        tools.signer = { $0 == running ? teamA : teamB }
+        tools.satisfies = { app, requirement in
+            asked.add()
+            #expect(app.lastPathComponent == "Luxtable.app" && requirement == "the requirement")
+            return false
+        }
         await #expect(throws: UpdateError("The download isn’t signed the way this copy of Luxtable is. Nothing was installed.")) {
             try await Updater.verify(zip: zip, in: dir.appendingPathComponent("s1"), release: rel,
-                                     identifier: "app.test.luxtable", running: running, tools: tools)
+                                     identifier: "app.test.luxtable", requirement: "the requirement", tools: tools)
         }
-        tools.signer = { _ in teamA }
+        #expect(asked.count == 1)
+        tools.satisfies = { _, _ in true }
         let app = try await Updater.verify(zip: zip, in: dir.appendingPathComponent("s2"), release: rel,
-                                           identifier: "app.test.luxtable", running: running, tools: tools)
+                                           identifier: "app.test.luxtable", requirement: "the requirement", tools: tools)
         #expect(app.lastPathComponent == "Luxtable.app")
+        // The signature comes first: an app whose signature is bad isn't even asked who it is.
+        tools = System().tools(signature: "bad signature")
+        tools.satisfies = { _, _ in Issue.record("asked about an app with a bad signature"); return true }
+        await #expect(throws: UpdateError("bad signature")) {
+            try await Updater.verify(zip: zip, in: dir.appendingPathComponent("s3"), release: rel,
+                                     identifier: "com.example.other", requirement: "the requirement", tools: tools)
+        }
+    }
+
+    /// Real signatures, by throwaway certificates nothing trusts (as Luxtable's own is on a
+    /// user's Mac): only the pinned certificate passes, and a certificate that merely claims
+    /// a Developer ID team doesn't pass for that team.
+    @Test func onlyAPinnedSignerSatisfiesTheRequirement() async throws {
+        let dir = Self.temp("real signers")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let searchList = try Self.output("/usr/bin/security", ["list-keychains", "-d", "user"]).1
+        let ours = try await Identity.make(in: Self.temp("id-a", under: dir))
+        let theirs = try await Identity.make(in: Self.temp("id-b", under: dir), name: "Someone Else")
+        #expect(try Self.output("/usr/bin/security", ["list-keychains", "-d", "user"]).1 == searchList, "the user's keychains are untouched")
+        let live = UpdateTools.live
+        let requirement = { (signers: [UpdateSigner]) in ReleaseSigners.requirement(identifier: "app.test.luxtable", signers: signers) }
+        let app = try Self.fakeApp(at: dir.appendingPathComponent("Luxtable.app"), version: "1.0.0", binary: true)
+
+        try await ours.sign(app)
+        try await live.verifySignature(app) // valid though nothing trusts the certificate
+        #expect(try await live.satisfies(app, requirement([ours.signer])))
+        #expect(try await live.satisfies(app, requirement([theirs.signer, ours.signer])), "a next signer beside the current one")
+        #expect(try await !live.satisfies(app, requirement([theirs.signer])))
+        #expect(try await !live.satisfies(app, requirement(ReleaseSigners.accepted)))
+        #expect(try await !live.satisfies(app, requirement([])), "no signers: nothing passes")
+        #expect(try await !live.satisfies(app, ReleaseSigners.requirement(identifier: "com.example.other", signers: [ours.signer])),
+                "another app signed by the same certificate")
+
+        // The same certificate with a team claimed: valid, the signature says that team, and
+        // it passes for neither that Developer ID team nor another.
+        try await ours.sign(app, team: "ABCDE12345")
+        try await live.verifySignature(app)
+        #expect(try await UpdateTools.run("/usr/bin/codesign", ["-dvv", app.path]).1.contains("TeamIdentifier=ABCDE12345"))
+        #expect(try await !live.satisfies(app, requirement([.developerID(team: "ABCDE12345")])))
+        #expect(try await live.satisfies(app, requirement([ours.signer])), "it is still that certificate")
+
+        // Ad hoc: valid, and nobody's.
+        try await Self.adHocSign(app)
+        try await live.verifySignature(app)
+        #expect(try await !live.satisfies(app, requirement([ours.signer])))
+
+        // scripts/release.sh's check: the pinned certificate (both hashes), nothing else.
+        try await ours.sign(app)
+        let pin = { (sha1: String, sha256: String) throws -> String in
+            let f = dir.appendingPathComponent("Signers-\(UUID()).swift")
+            try Data("public enum ReleaseSigners {\n    public static let current = UpdateSigner.certificate(\n        sha1: \"\(sha1)\",\n        sha256: \"\(sha256)\")\n}\n".utf8).write(to: f)
+            return f.path
+        }
+        #expect(try Self.output(Self.signerScript, ["-f", try pin(ours.sha1, ours.sha256), "check", app.path]).0 == 0)
+        #expect(try Self.output(Self.signerScript, ["-f", try pin(ours.sha1, theirs.sha256), "check", app.path]).0 == 1)
+        #expect(try Self.output(Self.signerScript, ["-f", try pin(theirs.sha1, theirs.sha256), "check", app.path]).0 == 1)
+        #expect(try Self.output(Self.signerScript, ["check", app.path]).0 == 1, "not Luxtable's certificate")
+        try await Self.adHocSign(app)
+        #expect(try Self.output(Self.signerScript, ["-f", try pin(ours.sha1, ours.sha256), "check", app.path]).0 == 1, "an ad-hoc build is not a release")
+        #expect(try Self.output(Self.signerScript, ["check", dir.appendingPathComponent("Missing.app").path]).0 == 1)
+    }
+
+    /// The whole way with real signatures. A copy accepts what the signers it was built with
+    /// signed, whatever it is signed with itself (here: nothing): an update validly signed by
+    /// anyone else is refused, and the right one is downloaded, verified, checked again by the
+    /// relauncher and installed.
+    @Test func aCopyInstallsOnlyUpdatesByItsReleaseSigners() async throws {
+        let dir = Self.temp("end to end")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ours = try await Identity.make(in: Self.temp("id-a", under: dir))
+        let theirs = try await Identity.make(in: Self.temp("id-b", under: dir), name: "Someone Else")
+        let unknown = try await Self.downloadRig(zip: try await Self.zipOfApp(version: "0.1.19", binary: true) { try await theirs.sign($0) },
+                                                 liveChecks: true, signers: [ours.signer])
+        defer { try? FileManager.default.removeItem(at: unknown.support.deletingLastPathComponent()) }
+        await unknown.updater.download(restart: true)
+        #expect(unknown.updater.state == .failed("The download isn’t signed the way this copy of Luxtable is. Nothing was installed."))
+        #expect(unknown.system.terminated == 0)
+        let adHoc = try await Self.downloadRig(zip: try await Self.zipOfApp(version: "0.1.19", binary: true) { try await Self.adHocSign($0) },
+                                               liveChecks: true, signers: [ours.signer])
+        defer { try? FileManager.default.removeItem(at: adHoc.support.deletingLastPathComponent()) }
+        await adHoc.updater.download(restart: true)
+        #expect(adHoc.updater.state == .failed("The download isn’t signed the way this copy of Luxtable is. Nothing was installed."))
+
+        let r = try await Self.downloadRig(zip: try await Self.zipOfApp(version: "0.1.19", binary: true) { try await ours.sign($0) },
+                                           liveChecks: true, signers: [ours.signer])
+        defer { try? FileManager.default.removeItem(at: r.support.deletingLastPathComponent()) }
+        await r.updater.download(restart: false)
+        guard case .ready = r.updater.state else { Issue.record("\(r.updater.state)"); return }
+        r.updater.applicationWillTerminate(pid: 1)
+        let args = try #require(r.system.spawned.first?.1)
+        let (status, _) = try await Self.runRelauncher(old: r.installed, new: URL(fileURLWithPath: args[2]),
+                                                       backup: URL(fileURLWithPath: args[3]), relaunch: false, in: dir,
+                                                       requirement: args[6], version: args[7])
+        #expect(status == 0)
+        let installed = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: r.installed.appendingPathComponent("Contents/Info.plist")), format: nil) as? [String: Any]
+        #expect(installed?["CFBundleShortVersionString"] as? String == "0.1.19")
+        #expect(try await UpdateTools.live.satisfies(r.installed, args[6]), "what is installed is the signed update")
     }
 
     @Test func theFeedIsFetchedOverHTTPSWithOnlyTheVersion() async throws {

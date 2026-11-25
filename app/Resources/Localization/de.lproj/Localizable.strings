@@ -2637,7 +2637,6 @@
 "The sessions you have opened (File ▸ Open Recent), as one" = "Die Sessions, die du geöffnet hast (Ablage ▸ Benutzte Sessions öffnen), zusammengefasst";
 "The share menu couldn't open. Show the Luxtable window and try again." = "Das Teilen-Menü konnte nicht geöffnet werden. Zeige das Luxtable-Fenster an und versuche es erneut.";
 "The sign-in couldn't be removed from your Keychain." = "Die Anmeldung konnte nicht aus deinem Schlüsselbund entfernt werden.";
-"The signature of “%@” couldn’t be read." = "Die Signatur von „%@“ konnte nicht gelesen werden.";
 "The speech model can't read this microphone's audio." = "Das Sprachmodell kann das Audio dieses Mikrofons nicht lesen.";
 "The target didn't respond. It may be a slow or offline network share; syncs wait until it answers." = "Das Ziel hat nicht geantwortet. Es könnte eine langsame oder nicht erreichbare Netzwerkfreigabe sein; Abgleiche warten, bis es antwortet.";
 "The test didn't finish: %@" = "Der Test wurde nicht abgeschlossen: %@";
@@ -3175,7 +3174,6 @@
 "“%@” isn't at %@ any more (moved, deleted, or its drive isn't connected). Use Locate Folder… to point to it." = "„%@“ ist nicht mehr unter %@ (bewegt, gelöscht oder das Laufwerk ist nicht verbunden). Verwende „Ordner suchen…“, um darauf zu verweisen.";
 "“%@” isn't mounted right now. Syncs wait until it is." = "„%@“ ist gerade nicht aktiviert. Abgleiche warten, bis es aktiviert ist.";
 "“%@” isn't open." = "„%@“ ist nicht geöffnet.";
-"“%@” isn’t an app Luxtable can check." = "„%@“ ist keine App, die Luxtable prüfen kann.";
 "“%@” linked to %@; %lld photos still missing" = "„%@“ mit %@ verknüpft; %lld Fotos fehlen noch";
 "“%@” moved from %@." = "„%@“ wurde von %@ verschoben.";
 "“%@” not applied — say it again" = "„%@“ nicht angewendet – sag es noch einmal";

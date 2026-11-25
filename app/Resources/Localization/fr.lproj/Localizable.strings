@@ -2637,7 +2637,6 @@
 "The sessions you have opened (File ▸ Open Recent), as one" = "Les sessions que vous avez ouvertes (Fichier ▸ Ouvrir l’élément récent), réunies";
 "The share menu couldn't open. Show the Luxtable window and try again." = "Le menu de partage n’a pas pu s’ouvrir. Affichez la fenêtre de Luxtable et réessayez.";
 "The sign-in couldn't be removed from your Keychain." = "La connexion n’a pas pu être supprimée de votre trousseau.";
-"The signature of “%@” couldn’t be read." = "La signature de « %@ » n’a pas pu être lue.";
 "The speech model can't read this microphone's audio." = "Le modèle vocal ne peut pas lire l’audio de ce micro.";
 "The target didn't respond. It may be a slow or offline network share; syncs wait until it answers." = "La cible n’a pas répondu. Il s’agit peut-être d’un partage réseau lent ou hors ligne ; les synchronisations attendent qu’il réponde.";
 "The test didn't finish: %@" = "Le test ne s’est pas terminé : %@";
@@ -3175,7 +3174,6 @@
 "“%@” isn't at %@ any more (moved, deleted, or its drive isn't connected). Use Locate Folder… to point to it." = "« %@ » n’est plus à %@ (déplacé, supprimé ou son disque n’est pas connecté). Utilisez Localiser le dossier… pour l’indiquer.";
 "“%@” isn't mounted right now. Syncs wait until it is." = "« %@ » n’est pas monté pour l’instant. Les synchronisations attendent qu’il le soit.";
 "“%@” isn't open." = "« %@ » n’est pas ouverte.";
-"“%@” isn’t an app Luxtable can check." = "« %@ » n’est pas une app que Luxtable peut vérifier.";
 "“%@” linked to %@; %lld photos still missing" = "« %@ » lié à %@ ; %lld photos toujours manquantes";
 "“%@” moved from %@." = "« %@ » déplacé depuis %@.";
 "“%@” not applied — say it again" = "« %@ » non appliqué — répétez";
