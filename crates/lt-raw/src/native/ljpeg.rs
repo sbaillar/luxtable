@@ -582,12 +582,23 @@ impl<'a> Ljpeg<'a> {
     /// Decode the whole frame into `out` (exactly [`Frame::samples`] long,
     /// row-major, components interleaved).
     pub fn decode_into(&self, out: &mut [u16]) -> Result<(), RawError> {
-        let row = self.frame.row_len();
         if out.len() != self.frame.samples() {
             return Err(bad("output size does not match the frame"));
         }
+        self.decode_prefix(out)
+    }
+
+    /// Decode the first `out.len()` samples of the frame (row-major) and
+    /// nothing after them: the work is what `out` holds, whatever size the
+    /// frame header claims.
+    pub fn decode_prefix(&self, out: &mut [u16]) -> Result<(), RawError> {
+        let row = self.frame.row_len();
+        if out.len() > self.frame.samples() {
+            return Err(bad("output is larger than the frame"));
+        }
+        let whole = out.len() / row;
         let mut br = JpegBits::new(self.scan);
-        for y in 0..self.frame.height {
+        for y in 0..whole {
             let (done, rest) = out.split_at_mut(y * row);
             let first = self.start_line(&mut br, y)?;
             let prev = if first {
@@ -597,26 +608,25 @@ impl<'a> Ljpeg<'a> {
             };
             self.line(&mut br, prev, &mut rest[..row])?;
         }
-        finish(&br)
-    }
-
-    /// Decode line by line into a two-line ring, handing each finished line
-    /// (`width × ncomp` samples) and its index to `sink`.
-    pub fn decode_rows(
-        &self,
-        mut sink: impl FnMut(usize, &[u16]) -> Result<(), RawError>,
-    ) -> Result<(), RawError> {
-        let row = self.frame.row_len();
-        let mut ring = vec![0u16; 2 * row];
-        let mut br = JpegBits::new(self.scan);
-        for y in 0..self.frame.height {
-            let (a, b) = ring.split_at_mut(row);
-            let (prev, cur) = if y % 2 == 0 { (&*b, a) } else { (&*a, b) };
-            let first = self.start_line(&mut br, y)?;
-            self.line(&mut br, if first { None } else { Some(prev) }, cur)?;
-            sink(y, cur)?;
+        let (done, last) = out.split_at_mut(whole * row);
+        if last.is_empty() {
+            return if whole == self.frame.height {
+                finish(&br)
+            } else {
+                Ok(())
+            };
         }
-        finish(&br)
+        // The line `out` ends in: its leading whole pixels, in a buffer of its own.
+        let mut head = vec![0u16; last.len().next_multiple_of(self.frame.ncomp)];
+        let first = self.start_line(&mut br, whole)?;
+        let prev = if first {
+            None
+        } else {
+            Some(&done[(whole - 1) * row..])
+        };
+        self.line(&mut br, prev, &mut head)?;
+        last.copy_from_slice(&head[..last.len()]);
+        Ok(())
     }
 
     /// Handle a restart before line `y`; true when the line starts an interval.
@@ -654,6 +664,11 @@ impl<'a> Ljpeg<'a> {
         let bad_code = st.bad_code;
         if bad_code {
             return Err(bad("invalid Huffman code"));
+        }
+        // Past the data every read is zeros: stop here, not after decoding
+        // the rest of the frame from them.
+        if br.overrun() > MAX_OVERRUN_BITS {
+            return Err(RawError::Truncated("lossless JPEG data ends early".into()));
         }
         Ok(())
     }
@@ -953,13 +968,13 @@ mod tests {
         let mut out = vec![0u16; lj.frame.samples()];
         lj.decode_into(&mut out).unwrap();
         assert_eq!(out, data, "{o:?} {w}x{h}x{ncomp}");
-        let mut rows = vec![0u16; data.len()];
-        lj.decode_rows(|y, r| {
-            rows[y * r.len()..(y + 1) * r.len()].copy_from_slice(r);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(rows, data);
+        // Any leading part decodes alone: whole lines, then part of one.
+        for n in [1, w * ncomp, w * ncomp * 3 + 5, data.len() - 1] {
+            let mut part = vec![0u16; n];
+            lj.decode_prefix(&mut part).unwrap();
+            assert_eq!(part, data[..n], "{o:?} first {n}");
+        }
+        assert!(lj.decode_prefix(&mut vec![0; data.len() + 1]).is_err());
     }
 
     #[test]
@@ -1182,9 +1197,37 @@ mod tests {
         let jpg = encode(&data, 64, 32, 1, &Opts::default());
         let cut = &jpg[..jpg.len() / 2];
         let lj = Ljpeg::parse(cut).unwrap();
+        // Decoding stops where the data does: the lines after it are not
+        // filled in from the zeros a read past the end yields.
+        let mut out = vec![0xABCD; 64 * 32];
         assert!(matches!(
-            lj.decode_into(&mut vec![0; 64 * 32]),
+            lj.decode_into(&mut out),
             Err(RawError::Truncated(_))
         ));
+        assert!(out[64 * 31..].iter().all(|&v| v == 0xABCD));
+    }
+
+    #[test]
+    fn a_frame_larger_than_the_output_costs_only_the_output() {
+        // What a block keeps of a frame that claims more: its leading samples,
+        // from the data they take, however large the claim is.
+        let data = samples(64 * 32, 14, 5);
+        let jpg = encode(&data, 64, 32, 1, &Opts::default());
+        // Cut to the bytes two lines take (the headers are the same length).
+        let two_lines = encode(&data[..128], 64, 2, 1, &Opts::default());
+        let cut = &jpg[..two_lines.len() - 2];
+        let lj = Ljpeg::parse(cut).unwrap();
+        let mut out = vec![0u16; 128];
+        lj.decode_prefix(&mut out).unwrap();
+        assert_eq!(out, data[..128]);
+        // A header claiming the largest frame there is, over the same few bytes.
+        let sof = cut.windows(2).position(|w| w == [0xFF, 0xC3]).unwrap();
+        let mut huge = cut.to_vec();
+        huge[sof + 5..sof + 9].copy_from_slice(&[0xFF; 4]);
+        let lj = Ljpeg::parse(&huge).unwrap();
+        assert_eq!(lj.frame.samples(), 65535 * 65535);
+        let mut out = vec![0u16; 64];
+        lj.decode_prefix(&mut out).unwrap();
+        assert_eq!(out, data[..64]);
     }
 }

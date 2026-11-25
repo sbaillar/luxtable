@@ -103,6 +103,9 @@ struct Ghosts {
     regions: u32,
 }
 
+/// Most exposures of one merge (the ghost map indexes them in a byte).
+pub const MAX_HDR_FRAMES: usize = 255;
+
 /// Merge bracketed exposures (see the module docs).
 pub fn merge_hdr(
     inputs: &[HdrInput<'_>],
@@ -112,7 +115,7 @@ pub fn merge_hdr(
     if inputs.len() < 2 {
         return Err(MergeError::TooFew);
     }
-    if inputs.len() > 255 {
+    if inputs.len() > MAX_HDR_FRAMES {
         return Err(MergeError::Invalid("too many frames".into()));
     }
     let (w, h) = (inputs[0].frame.w, inputs[0].frame.h);

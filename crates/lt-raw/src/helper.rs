@@ -22,8 +22,9 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, RwLock};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, RwLock, mpsc};
+use std::time::{Duration, Instant};
 
 use lt_core::{CfaPattern, Orientation, RawImage, Size};
 use serde::{Deserialize, Serialize};
@@ -41,8 +42,18 @@ pub const HELPER_ENV: &str = "LT_RAWLER_HELPER";
 /// the app looks for "rawler helper" to offer installing it.
 pub const NOT_INSTALLED: &str = "needs the rawler helper, which isn't installed";
 
-/// Largest answer read from a helper (a decode is at most a few hundred MB).
-const MAX_ANSWER: u64 = 4 << 30;
+/// Largest answer that holds pixels (a decode, a written DNG): the most samples
+/// a decode may have (`guard`), two bytes each, and room for what goes with
+/// them (the header, or a DNG's tags and preview).
+const MAX_PIXEL_ANSWER: u64 = 2 * crate::guard::MAX_SAMPLES + (128 << 20);
+/// Largest answer of the other requests (who it is, metadata, a camera's data).
+const MAX_SMALL_ANSWER: u64 = 1 << 20;
+/// How long a request that reads or writes pixels may take before the helper is
+/// stopped: a decode takes seconds; this leaves a slow disk or share room to
+/// hand over a few hundred MB first.
+const PIXEL_DEADLINE: Duration = Duration::from_secs(120);
+/// The same for the other requests, which read headers only.
+const SMALL_DEADLINE: Duration = Duration::from_secs(30);
 
 static CONFIGURED: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// The helper last checked with [`check`] and its answer, so it is asked once.
@@ -180,21 +191,82 @@ impl Transport for Process {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| not_available(&format!("{}: {e}", self.0.display())))?;
-        let mut out = Vec::new();
-        let read = child
-            .stdout
-            .take()
-            .map(|s| s.take(MAX_ANSWER).read_to_end(&mut out));
-        let status = child.wait()?;
-        if let Some(Err(e)) = read {
-            return Err(e.into());
-        }
+        let (limit, deadline) = limits(args);
+        let (out, status) = collect(&mut child, limit, deadline)?;
         if out.is_empty() {
             return Err(RawError::Decode(format!(
                 "the rawler helper gave no answer ({status})"
             )));
         }
         Ok(out)
+    }
+}
+
+/// The most a request's answer may hold and the longest it may take.
+fn limits(args: &[&str]) -> (u64, Duration) {
+    match args.first() {
+        Some(&("decode" | "write-dng")) => (MAX_PIXEL_ANSWER, PIXEL_DEADLINE),
+        _ => (MAX_SMALL_ANSWER, SMALL_DEADLINE),
+    }
+}
+
+/// Everything `child` writes until it ends, and how it ended. A helper that
+/// writes more than `limit` bytes or is still running after `deadline` is
+/// killed (a RAW that sends the decoder into a loop must not hold the calling
+/// thread for good), and that is the error.
+fn collect(
+    child: &mut Child,
+    limit: u64,
+    deadline: Duration,
+) -> Result<(Vec<u8>, ExitStatus), RawError> {
+    let until = Instant::now() + deadline;
+    let stopped = |child: &mut Child, why: String| {
+        let _ = child.kill();
+        let _ = child.wait();
+        RawError::Decode(format!("the rawler helper was stopped: {why}"))
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return Err(stopped(child, "its output can't be read".into()));
+    };
+    // Read on a thread of its own, so the wait for it can end at the deadline.
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("lt-rawler-answer".into())
+        .spawn(move || {
+            let mut out = Vec::new();
+            let r = stdout.take(limit + 1).read_to_end(&mut out);
+            let _ = tx.send(r.map(|_| out));
+        });
+    if let Err(e) = reader {
+        return Err(stopped(
+            child,
+            format!("no thread to read its answer ({e})"),
+        ));
+    }
+    let out = match rx.recv_timeout(deadline) {
+        Ok(Ok(out)) if out.len() as u64 > limit => {
+            return Err(stopped(
+                child,
+                format!("its answer is longer than {limit} bytes"),
+            ));
+        }
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return Err(stopped(child, e.to_string())),
+        Err(_) => {
+            return Err(stopped(child, format!("no answer after {deadline:?}")));
+        }
+    };
+    // Its output is closed: it is ending. One that isn't gone by the deadline
+    // is stopped too (the answer it gave stands).
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok((out, status));
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            return Ok((out, child.wait()?));
+        }
+        std::thread::sleep(Duration::from_micros(200));
     }
 }
 
@@ -900,6 +972,68 @@ mod tests {
             .call(&[], Input::bytes(&[b"ab", b"cd"]).unwrap())
             .unwrap();
         assert_eq!(out, b"abcd");
+    }
+
+    /// `body` as a helper process, its output piped as [`Process`] pipes it.
+    fn run(dir: &Path, name: &str, body: &str) -> Child {
+        Command::new(script(dir, name, body))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_helper_that_hangs_or_floods_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = Duration::from_secs(60);
+        // One that never answers: stopped at the deadline, not waited for.
+        let start = Instant::now();
+        let mut hung = run(dir.path(), "hung", "exec sleep 60");
+        let e = collect(&mut hung, 1 << 20, Duration::from_millis(300)).unwrap_err();
+        assert!(e.to_string().contains("no answer after 300ms"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // Killed and reaped: there is nothing left to wait for.
+        assert!(hung.try_wait().unwrap().is_some());
+        // One that answers without end: stopped at the limit.
+        let mut flood = run(dir.path(), "flood", "exec yes");
+        let e = collect(&mut flood, 4096, long).unwrap_err();
+        assert!(e.to_string().contains("longer than 4096 bytes"), "{e}");
+        assert!(flood.try_wait().unwrap().is_some());
+        // One that answers, closes its output and stays: the answer stands and
+        // it is stopped at the deadline.
+        let start = Instant::now();
+        let mut lingers = run(dir.path(), "lingers", "printf ok; exec >&-; exec sleep 60");
+        let (out, status) = collect(&mut lingers, 4096, Duration::from_millis(300)).unwrap();
+        assert_eq!(out, b"ok");
+        assert!(!status.success());
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // An answer of exactly the limit is whole.
+        let mut exact = run(dir.path(), "exact", "printf abcd");
+        let (out, status) = collect(&mut exact, 4, long).unwrap();
+        assert_eq!(out, b"abcd");
+        assert!(status.success());
+        // Its output already taken: nothing to read.
+        let mut taken = run(dir.path(), "taken", "exec sleep 60");
+        drop(taken.stdout.take());
+        let e = collect(&mut taken, 4096, long).unwrap_err();
+        assert!(e.to_string().contains("can't be read"), "{e}");
+    }
+
+    #[test]
+    fn requests_have_limits_that_fit_them() {
+        for pixels in ["decode", "write-dng"] {
+            assert_eq!(limits(&[pixels]), (MAX_PIXEL_ANSWER, PIXEL_DEADLINE));
+        }
+        for small in [
+            &["info"][..],
+            &["metadata"],
+            &["camera", "a", "b", "c"],
+            &[],
+        ] {
+            assert_eq!(limits(small), (MAX_SMALL_ANSWER, SMALL_DEADLINE));
+        }
     }
 
     #[test]

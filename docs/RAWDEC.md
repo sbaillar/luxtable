@@ -17,7 +17,10 @@ rawler, and what is left.
 The helper is one process per request (`crates/lt-raw/src/helper.rs`): the command on its command
 line, the RAW's own open descriptor (or an unlinked temporary file) as its stdin, a status byte and
 length-prefixed parts on its stdout. Both ends of the protocol live in `helper.rs`; `lt-rawler`'s
-`main` only moves bytes. A rawler crash or runaway allocation ends the helper, not the app. Camera
+`main` only moves bytes. A rawler crash or runaway allocation ends the helper, not the app. A helper
+that is still running after its request's deadline (120 s for a decode or a DNG, 30 s for the header
+requests), or that answers with more than the request can hold (the most samples a decode may have,
+1 MiB for the others), is killed and the request fails. Camera
 data answers are cached per camera. `crates/lt-rawler/tests/helper.rs` checks the built helper's
 decodes against the in-process ones (every corpus file and the A9 samples: identical);
 `crates/lt-raw/tests/without_rawler.rs` runs the routing in a build without the feature.

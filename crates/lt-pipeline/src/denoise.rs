@@ -851,6 +851,23 @@ mod tests {
         assert_eq!(mirror(7, 4), 1);
     }
 
+    /// The per-axis weight sums cost the edge times its tiles, so the edge is bounded
+    /// before they are built: an image longer than any real one is refused as an image.
+    #[test]
+    fn an_image_past_the_longest_edge_is_refused_before_its_tiles_are_laid_out() {
+        let long = crate::testutil::gray_raw(2, lt_core::raw::MAX_EDGE + 1, 0.3);
+        assert!(matches!(
+            DenoiseJob::new(&long, Priority::Background),
+            Err(PipelineError::InvalidRaw(_))
+        ));
+        let job = DenoiseJob::new(
+            &crate::testutil::gray_raw(2, lt_core::raw::MAX_EDGE, 0.3),
+            Priority::Background,
+        )
+        .unwrap();
+        assert!(job.grid().len() < 150, "{}", job.grid().len());
+    }
+
     #[test]
     fn tile_calls_reject_bad_arguments() {
         let raw = scene(600, 520);

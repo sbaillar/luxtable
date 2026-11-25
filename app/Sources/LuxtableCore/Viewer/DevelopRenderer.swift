@@ -225,6 +225,7 @@ public final class DevelopRenderer: CapableRenderer, GeometryPrefetching, @unche
                                         destLen: UInt64(dest.length), masks: sendableMasks, token: token)
             }
             try Task.checkCancellation()
+            try Self.checkPlanned(out, plan)
         } catch {
             dest.discard()
             throw error
@@ -253,6 +254,16 @@ public final class DevelopRenderer: CapableRenderer, GeometryPrefetching, @unche
                                              format: request.format, region: region, fullSize: full)
         return dest.frame(geometry, mapping: mapping,
                           histogram: out.histogram.map(Self.histogram))
+    }
+
+    /// The frame rendered is the one planned. The buffer and its row stride are the
+    /// plan's: a file replaced between the two calls renders at another size, and a
+    /// frame of that size read with the plan's stride would show rows that were never
+    /// written (or fail the frame's own checks).
+    static func checkPlanned(_ out: DevelopFrame, _ plan: DevelopPlan) throws {
+        guard out.width == plan.width, out.height == plan.height else {
+            throw RenderError(.Internal(message: "rendered \(out.width)×\(out.height), planned \(plan.width)×\(plan.height)"))
+        }
     }
 
     /// Warm the decode and GPU state for `photo` (a neighbour, or the pan slack around

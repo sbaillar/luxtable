@@ -129,9 +129,11 @@ pub(crate) fn two_left(
         if br.bad_code() {
             return Err(RawError::Malformed(format!("{what}: invalid Huffman code")));
         }
-    }
-    if br.overrun() > 64 {
-        return Err(RawError::Truncated(format!("{what} data ends early")));
+        // Past the data every read is zeros: stop here, not after decoding
+        // the rest of the image from them.
+        if br.overrun() > 64 {
+            return Err(RawError::Truncated(format!("{what} data ends early")));
+        }
     }
     Ok(())
 }
@@ -316,12 +318,15 @@ pub(crate) mod tests {
         let mut out = vec![0u16; w * h];
         lossless(&encode(&img, w, vpred), vpred, w, &mut out).unwrap();
         assert_eq!(out, img);
-        // Cut short: an error, not garbage.
+        // Cut short: an error, not garbage, and the rows after the data are
+        // not filled in from zeros.
         let bits = encode(&img, w, vpred);
+        out.fill(0xABCD);
         assert!(matches!(
             lossless(&bits[..bits.len() / 2], vpred, w, &mut out),
             Err(RawError::Truncated(_))
         ));
+        assert!(out[w * (h - 1)..].iter().all(|&v| v == 0xABCD));
         // All-ones bits: no code is that long.
         assert!(lossless(&[0xFF; 64], vpred, w, &mut out).is_err());
     }

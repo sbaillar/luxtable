@@ -269,6 +269,24 @@ fn images_smaller_than_a_tile_are_mirrored_into_it() {
     );
 }
 
+/// The per-axis weight sums cost the edge times its tiles, so the edge is bounded
+/// before they are built: an image longer than any real one is refused as an image.
+#[test]
+fn an_image_past_the_longest_edge_is_refused_before_its_tiles_are_laid_out() {
+    let long = crate::testutil::gray_raw(2, lt_core::raw::MAX_EDGE + 1, 0.3);
+    assert!(matches!(
+        UpscaleJob::from_raw(&long, Priority::Background),
+        Err(PipelineError::InvalidRaw(_))
+    ));
+    // The longest there is lays out, in tiles by the hundred, not the hundred thousand.
+    let job = UpscaleJob::from_raw(
+        &crate::testutil::gray_raw(2, lt_core::raw::MAX_EDGE, 0.3),
+        Priority::Background,
+    )
+    .unwrap();
+    assert!(job.tile_count() < 300, "{}", job.tile_count());
+}
+
 #[test]
 fn tile_calls_reject_bad_arguments() {
     let (w, h) = (600u32, 520u32);

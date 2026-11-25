@@ -293,6 +293,9 @@ impl Develop {
                         self.gpu_failures.store(0, Ordering::Relaxed);
                         return Ok(f);
                     }
+                    // More than this GPU's buffers hold: the device is fine (no
+                    // failure is counted), and the CPU renders this one.
+                    Err(PipelineError::TooLarge(_)) => break,
                     Err(PipelineError::Gpu(why)) => {
                         if self.gpu_failed(&why) {
                             break; // this render goes to the CPU
@@ -361,6 +364,9 @@ pub(crate) fn pipeline_error(e: PipelineError) -> DsError {
         PipelineError::Cancelled => DsError::Cancelled,
         PipelineError::InvalidRequest(m) => DsError::invalid(m),
         PipelineError::InvalidRaw(e) => DsError::Unsupported {
+            message: e.to_string(),
+        },
+        e @ PipelineError::TooLarge(_) => DsError::Unsupported {
             message: e.to_string(),
         },
         e @ (PipelineError::NoAdapter | PipelineError::Gpu(_)) => DsError::Internal {
@@ -462,6 +468,35 @@ mod tests {
             pipeline_error(PipelineError::NoAdapter),
             DsError::Internal { .. }
         ));
+        assert!(matches!(
+            pipeline_error(PipelineError::TooLarge("x".into())),
+            DsError::Unsupported { message } if message.contains("too large for this GPU")
+        ));
+    }
+
+    /// A render the GPU's buffers can't hold is a size limit, not a failing GPU:
+    /// the CPU renders it, and the GPU keeps rendering everything else.
+    #[test]
+    fn a_render_too_large_for_the_gpu_goes_to_the_cpu_without_a_strike() {
+        let Ok(gpu) = lt_pipeline::gpu_renderer() else {
+            return;
+        };
+        let d = Develop::new(Ok(gpu.clone()), RAW_CACHE_BYTES);
+        let l = Loaded {
+            key: ImageKey(77),
+            raw: Arc::new(synthetic(256, 3)),
+            capture: CaptureInfo::default(),
+        };
+        gpu.set_max_buffer_bytes(Some(1 << 10));
+        for _ in 0..=GPU_FAILURES_BEFORE_CPU {
+            assert!(background_render(&d, &l), "rendered by the CPU");
+        }
+        assert_eq!(d.gpu_failures.load(Ordering::Relaxed), 0);
+        assert!(d.gpu().is_some(), "the GPU is still in use");
+        gpu.set_max_buffer_bytes(None);
+        let uploads = gpu.raw_bytes();
+        assert!(background_render(&d, &l));
+        assert!(gpu.raw_bytes() > uploads, "and renders what fits");
     }
 
     #[test]

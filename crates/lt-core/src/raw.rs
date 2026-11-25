@@ -93,6 +93,15 @@ pub struct RawImage {
     pub default_crop: Option<[u32; 4]>,
 }
 
+/// Longest edge of a [`RawImage`], in pixels: the most a JPEG or lossless JPEG
+/// frame can say, and above the 65,000 px Adobe's tools stop at.
+pub const MAX_EDGE: u32 = 65_535;
+/// Most pixels in a [`RawImage`]: 2^29 (536 MP). The largest sensors have
+/// about 150 MP, multi-shot files of 100 MP bodies about 400 MP, and Adobe's
+/// tools stop at 512 MP (merged DNGs included), so no real file comes near it,
+/// while everything downstream sizes its buffers from an image's pixels.
+pub const MAX_PIXELS: u64 = 1 << 29;
+
 impl RawImage {
     /// Number of `u16` samples expected in `data` for this size/pattern.
     pub fn expected_len(&self) -> usize {
@@ -108,6 +117,17 @@ impl RawImage {
     pub fn validate(&self) -> Result<(), RawError> {
         if self.size.width < 2 || self.size.height < 2 {
             return Err(RawError::Invalid(format!("size {:?} too small", self.size)));
+        }
+        if self.size.width > MAX_EDGE
+            || self.size.height > MAX_EDGE
+            || self.size.pixels() > MAX_PIXELS
+        {
+            return Err(RawError::Invalid(format!(
+                "size {}x{} too large (at most {MAX_EDGE} px per edge and {} MP)",
+                self.size.width,
+                self.size.height,
+                MAX_PIXELS / 1_000_000
+            )));
         }
         if self.data.len() != self.expected_len() {
             return Err(RawError::Invalid(format!(
@@ -293,6 +313,33 @@ mod tests {
         let mut img = valid(CfaPattern::Rggb);
         img.cam_to_xyz[2][2] = f32::NAN;
         assert!(err(&img).contains("color matrix"));
+    }
+
+    #[test]
+    fn validate_bounds_the_size_before_anything_is_sized_from_it() {
+        // Checked from the size alone (no samples are needed to refuse one).
+        let sized = |w, h| RawImage {
+            size: Size::new(w, h),
+            data: Vec::new(),
+            ..valid(CfaPattern::Rggb)
+        };
+        for (w, h) in [
+            (MAX_EDGE + 1, 2),
+            (2, MAX_EDGE + 1),
+            (2, 530_000),
+            (32_768, 16_385),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(err(&sized(w, h)).contains("too large"), "{w}x{h}");
+        }
+        // The largest sizes pass this check (and fail the next: no samples).
+        for (w, h) in [(MAX_EDGE, 2), (2, MAX_EDGE), (32_768, 16_384)] {
+            assert!(err(&sized(w, h)).contains("data len"), "{w}x{h}");
+        }
+        // Real files, with room to spare: a 150 MP back and a 400 MP multi-shot.
+        for (w, h) in [(14_204u64, 10_652u64), (23_296, 17_472)] {
+            assert!(w * h * 5 / 4 < MAX_PIXELS && w * 2 < u64::from(MAX_EDGE));
+        }
     }
 
     #[test]

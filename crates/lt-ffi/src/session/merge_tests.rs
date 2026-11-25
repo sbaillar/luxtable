@@ -944,3 +944,113 @@ fn a_best_shot_in_a_folder_opened_in_place_goes_to_the_trash() {
         assert!(f.path().join(n).is_file() && variant_named_opt(&h, n).is_some());
     }
 }
+
+/// A small frame, as `lt_raw::decode` gives one (counting the decodes).
+fn tiny_decode(
+    calls: &std::sync::atomic::AtomicUsize,
+) -> impl Fn(&Path) -> Result<RawImage, DsError> + Sync {
+    move |_| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok(RawImage {
+            size: Size::new(64, 48),
+            cfa: CfaPattern::Rggb,
+            data: vec![2000; 64 * 48],
+            black_level: [512.0; 4],
+            white_level: 16_383.0,
+            wb_as_shot: [2.0, 1.0, 1.5],
+            wb_daylight: lt_raw::color::daylight_multipliers(&XYZ_TO_CAM).unwrap(),
+            cam_to_xyz: lt_raw::color::cam_to_xyz(&XYZ_TO_CAM).unwrap(),
+            orientation: Orientation::Normal,
+            default_crop: None,
+        })
+    }
+}
+
+/// A merge is sized before it is decoded: too many photos for its kind, or frames that
+/// by their headers would not fit in memory, are refused with nothing decoded.
+#[test]
+fn a_merge_that_would_not_fit_is_refused_before_anything_is_decoded() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("B");
+    let (_h, _) = brackets(&root);
+    let paths: Vec<PathBuf> = ["B1", "B2", "B3"]
+        .iter()
+        .map(|n| root.join(format!("Capture/{n}.dng")))
+        .collect();
+    // Three 256×192 frames are 885 KB of frames.
+    let frames = 3 * 256 * 192 * FRAME_BYTES_PER_PIXEL;
+    assert!(check_budget(MergeKind::Hdr, &paths, frames).is_ok());
+    let e = check_budget(MergeKind::Hdr, &paths, frames - 1).unwrap_err();
+    assert!(e.to_string().contains("GB of memory to merge"), "{e}");
+    assert!(check_budget(MergeKind::Hdr, &paths, frame_budget()).is_ok());
+    assert_eq!(frame_budget(), lt_pipeline::cache::physical_memory() * 2);
+    // Sizes that would wrap a sum don't slip under the limit.
+    assert!(fits(u64::MAX / 2, 2, u64::MAX - 1).is_err());
+    // A header that can't be read counts as nothing here (the decode counts it).
+    let unread = vec![d.path().join("missing.dng"); 3];
+    assert!(check_budget(MergeKind::Hdr, &unread, 0).is_ok());
+    // Each kind's most photos, checked before any is opened.
+    for (kind, most, what) in [
+        (MergeKind::Hdr, lt_merge::MAX_HDR_FRAMES, "An HDR merge"),
+        (MergeKind::Panorama, lt_merge::MAX_FRAMES, "A panorama"),
+        (
+            MergeKind::Burst,
+            lt_merge::MAX_BURST_FRAMES,
+            "A burst merge",
+        ),
+    ] {
+        assert!(check_budget(kind, &vec![PathBuf::new(); most], 0).is_ok());
+        let e = check_budget(kind, &vec![PathBuf::new(); most + 1], u64::MAX).unwrap_err();
+        let want = format!("{what} takes at most {most} photos, got {}", most + 1);
+        assert!(e.to_string().contains(&want), "{e}");
+    }
+
+    // Through the merge itself: a panorama of one photo too many decodes nothing.
+    let root = d.path().join("P");
+    let names: Vec<String> = (0..=lt_merge::MAX_FRAMES)
+        .map(|i| format!("P{i:02}.ARW"))
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (h, ids) = session_with(&root, &refs, |p, i| fs::write(p, [i as u8; 16]).unwrap());
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let pano = MergeOptions {
+        kind: MergeKind::Panorama,
+        ..HDR
+    };
+    let e = h
+        .merge_now(
+            &tiny_decode(&calls),
+            &ids,
+            pano,
+            &CancelToken::new(),
+            &|_| {},
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("at most 60 photos, got 61"), "{e}");
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "nothing was decoded");
+}
+
+/// What the headers didn't say is counted as it is decoded: the decodes stop at the
+/// frame that no longer fits.
+#[test]
+fn decoding_for_a_merge_stops_at_the_frame_that_no_longer_fits() {
+    let paths = vec![PathBuf::from("a.ARW"); 5];
+    let frame = 64 * 48 * FRAME_BYTES_PER_PIXEL;
+    let token = CancelToken::new();
+    let monitor = Monitor {
+        token: &token,
+        report: &|_| {},
+        last: AtomicU64::new(0),
+    };
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let all = load_all(&tiny_decode(&calls), &paths, 5 * frame, &token, &monitor).unwrap();
+    assert_eq!((all.len(), calls.swap(0, Ordering::Relaxed)), (5, 5));
+    let e = load_all(&tiny_decode(&calls), &paths, 2 * frame, &token, &monitor).unwrap_err();
+    assert!(e.to_string().contains("These 5 photos"), "{e}");
+    assert_eq!(calls.load(Ordering::Relaxed), 3, "stopped at the third");
+    token.cancel();
+    assert!(matches!(
+        load_all(&tiny_decode(&calls), &paths, u64::MAX, &token, &monitor),
+        Err(DsError::Cancelled)
+    ));
+}

@@ -276,6 +276,30 @@ import Testing
         #expect(throws: DsError.self) { try e.uprightSize(path: root.appendingPathComponent("none.jpg").path) }
     }
 
+    /// An original whose header claims more pixels than an export may have is refused
+    /// from the header, before a full-size decode is tried for it.
+    @Test func anOriginalLargerThanAnExportMayBeIsNotDecodedAtFullSize() throws {
+        let root = try Self.tempDir("huge")
+        defer { try? FileManager.default.removeItem(at: root) }
+        // An 8×8 JPEG whose frame header is rewritten to say 30000×30000 (900 MP), padded
+        // to 4 MB: ImageIO itself reads no size from a file too small for its claim.
+        let ctx = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let url = root.appendingPathComponent("huge.jpg")
+        try Self.write(try #require(ctx.makeImage()), to: url, type: .jpeg, orientation: 1)
+        var jpeg = [UInt8](try Data(contentsOf: url))
+        let sof = try #require(jpeg.indices.dropLast(9).first { jpeg[$0] == 0xFF && [0xC0, 0xC2].contains(jpeg[$0 + 1]) })
+        jpeg.replaceSubrange(sof + 5..<sof + 9, with: [0x75, 0x30, 0x75, 0x30])
+        jpeg.insert(contentsOf: [UInt8](repeating: 0x55, count: 4 << 20), at: jpeg.count - 2)
+        try Data(jpeg).write(to: url)
+        #expect(30000 * 30000 > ImageIOEncoder.maxDecodePixels)
+        #expect { try ImageIOEncoder().decode(path: url.path, space: .srgb, target: nil) } throws: { e in
+            guard case DsError.Unsupported(let m) = e else { return false }
+            return m.contains("30000×30000 is too large to export")
+        }
+    }
+
     // MARK: #5 mask versions
 
     /// Every mask made gets a new version (the pipeline's raster cache key); copies

@@ -261,7 +261,7 @@ impl Blocks {
             )));
         }
         let end = src.end();
-        let spans = offs
+        let spans: Vec<(u64, u64)> = offs
             .iter()
             .zip(&lens)
             .take(need)
@@ -270,6 +270,14 @@ impl Blocks {
                 crate::source::check_range(o, l, 0, end).map(|()| (o, l))
             })
             .collect::<Result<_, _>>()?;
+        // Every block is read whole: blocks that share bytes may not add up to
+        // more than the file holds (65,536 blocks each spanning it would).
+        let total = spans.iter().fold(0u64, |n, &(_, l)| n.saturating_add(l));
+        if total > end {
+            return Err(RawError::Malformed(format!(
+                "blocks of {total} bytes in a {end}-byte file"
+            )));
+        }
         Ok(Self {
             bw,
             bh,
@@ -382,26 +390,18 @@ pub(crate) fn uncompressed(
 }
 
 /// A lossless JPEG block into `out`. A frame larger than `out` (a last strip
-/// encoded at full height) keeps what fits; a smaller one is an error.
+/// encoded at full height) keeps what fits, and nothing after that is
+/// decoded; a smaller one is an error.
 pub(crate) fn ljpeg_block(bytes: &[u8], out: &mut [u16]) -> Result<(), RawError> {
     let lj = ljpeg::Ljpeg::parse(bytes)?;
     let n = lj.frame.samples();
-    if n == out.len() {
-        return lj.decode_into(out);
-    }
     if n < out.len() {
         return Err(RawError::Malformed(format!(
             "lossless JPEG frame of {n} samples for a block of {}",
             out.len()
         )));
     }
-    let mut filled = 0;
-    lj.decode_rows(|_, r| {
-        let k = r.len().min(out.len() - filled);
-        out[filled..filled + k].copy_from_slice(&r[..k]);
-        filled += k;
-        Ok(())
-    })
+    lj.decode_prefix(out)
 }
 
 #[cfg(test)]
@@ -482,5 +482,59 @@ mod tests {
         );
         assert_eq!(from_margins([1, 2, 3, 4], 10, 10), Some([1, 2, 6, 4]));
         assert_eq!(from_margins([8, 0, 8, 0], 10, 10), None);
+    }
+
+    #[test]
+    fn a_block_keeps_the_start_of_a_larger_frame_and_decodes_no_more() {
+        use ljpeg::enc::{Opts, encode};
+        let data: Vec<u16> = (0..16 * 8).map(|i| 1000 + (i * 37 % 500) as u16).collect();
+        let jpg = encode(&data, 16, 8, 1, &Opts::default());
+        // A last strip encoded at full height: its first rows are the block.
+        let mut out = vec![0u16; 16 * 3];
+        ljpeg_block(&jpg, &mut out).unwrap();
+        assert_eq!(out, data[..16 * 3]);
+        // The rows after the block are not decoded: data that ends inside them
+        // (here, right after the block's own) is not this block's error.
+        let three = encode(&data[..16 * 3], 16, 3, 1, &Opts::default());
+        ljpeg_block(&jpg[..three.len() - 2], &mut out).unwrap();
+        assert_eq!(out, data[..16 * 3]);
+        // A frame smaller than the block is an error.
+        assert!(ljpeg_block(&jpg, &mut vec![0; 16 * 8 + 1]).is_err());
+    }
+
+    #[test]
+    fn blocks_may_not_add_up_to_more_than_the_file() {
+        use crate::source::SliceSource;
+        use crate::tiff::build::{Val, header, ifd};
+        use crate::tiff::{Endian, Tiff};
+        let strips = |offs: Vec<u32>, lens: Vec<u32>| {
+            let mut f = header(Endian::Little);
+            f.extend(ifd(
+                Endian::Little,
+                8,
+                &[
+                    (tag::STRIP_OFFSETS, Val::Long(offs)),
+                    (tag::STRIP_BYTE_COUNTS, Val::Long(lens)),
+                    (tag::ROWS_PER_STRIP, Val::Long(vec![1])),
+                ],
+                0,
+            ));
+            f.resize(1024, 0);
+            f
+        };
+        // Three strips, each a different part of the file.
+        let f = strips(vec![100, 400, 700], vec![300, 300, 300]);
+        let src = SliceSource::new(&f);
+        let t = Tiff::parse(&src, false).unwrap();
+        assert_eq!(Blocks::of(&src, t.ifd0(), 8, 3).unwrap().spans.len(), 3);
+        // Three strips over the same bytes: each in range, 1500 bytes of
+        // reads from a 1024-byte file.
+        let f = strips(vec![100, 100, 100], vec![500, 500, 500]);
+        let src = SliceSource::new(&f);
+        let t = Tiff::parse(&src, false).unwrap();
+        assert!(matches!(
+            Blocks::of(&src, t.ifd0(), 8, 3),
+            Err(RawError::Malformed(m)) if m.contains("blocks of 1500 bytes")
+        ));
     }
 }
