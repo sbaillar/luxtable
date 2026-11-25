@@ -125,6 +125,8 @@ PLIST_IN="$ROOT/app/Resources/Info.plist.in"
 ENTITLEMENTS="$ROOT/app/Resources/Luxtable.entitlements"
 PLIST="$(mktemp)"
 trap '/bin/rm -f "$PLIST"' EXIT
+# mktemp makes it 0600, and cp keeps that: other accounts on the Mac must be able to read it.
+/bin/chmod 644 "$PLIST"
 /usr/bin/sed -e "s|@BUNDLE_ID@|${BUNDLE_ID}|" -e "s|@VERSION@|${VERSION}|" \
   -e "s|@BUILD_NUMBER@|${BUILD_NUMBER}|" "$PLIST_IN" >"$PLIST"
 if [[ -n "$GOOGLE_ID" ]]; then
