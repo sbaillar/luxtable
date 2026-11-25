@@ -82,19 +82,40 @@ pub(crate) fn keep_unseen_device_edits(
     Ok(())
 }
 
+/// What the link serves now: the app's open session through its handle, and
+/// the sessions [`RemoteServer::set_sessions`] named, opened here.
+#[derive(Default)]
+struct Served {
+    open: Option<(PathBuf, Arc<SessionHandle>)>,
+    own: Vec<PathBuf>,
+}
+
 /// [`SessionAccess`] on the app's open session, else sessions of its own.
+/// Any other root is refused: a request that found a session listed just
+/// before the app closed it must not open that folder a second time, outside
+/// the app's lock.
 #[derive(Default)]
 struct AppSessions {
-    open: Mutex<Option<(PathBuf, Arc<SessionHandle>)>>,
+    served: Mutex<Served>,
     own: OwnSessions,
 }
 
 impl SessionAccess for AppSessions {
     fn with_session(&self, root: &Path, f: &mut dyn FnMut(&mut Session)) -> lt_remote::Result<()> {
-        let handle = lock(&self.open)
-            .as_ref()
-            .filter(|(r, _)| r == root)
-            .map(|(_, h)| h.clone());
+        let handle = {
+            let served = lock(&self.served);
+            match &served.open {
+                Some((r, h)) if r == root => Some(h.clone()),
+                _ if served.own.iter().any(|r| r == root) => None,
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "the session is no longer served",
+                    )
+                    .into());
+                }
+            }
+        };
         match handle {
             Some(h) => {
                 f(&mut lock(&h.session));
@@ -241,15 +262,15 @@ impl RemoteServer {
     }
 
     pub fn set_sessions(&self, sessions: Vec<RemoteSession>) {
-        self.inner.set_sessions(
-            sessions
-                .into_iter()
-                .map(|s| SessionRoot {
-                    path: PathBuf::from(s.path),
-                    name: s.name,
-                })
-                .collect(),
-        );
+        let roots: Vec<SessionRoot> = sessions
+            .into_iter()
+            .map(|s| SessionRoot {
+                path: PathBuf::from(s.path),
+                name: s.name,
+            })
+            .collect();
+        lock(&self.sessions.served).own = roots.iter().map(|r| r.path.clone()).collect();
+        self.inner.set_sessions(roots);
     }
 
     /// Open a five-minute pairing window; `host` is the name the QR code
@@ -269,7 +290,12 @@ impl RemoteServer {
                 name: name.clone(),
             })
             .collect();
-        *lock(&self.sessions.open) = open;
+        // One step: from here the session served before is refused, even to
+        // a request that already found it listed.
+        *lock(&self.sessions.served) = Served {
+            open,
+            own: Vec::new(),
+        };
         self.inner.set_sessions(roots);
     }
 
@@ -339,7 +365,8 @@ pub fn remote_devices(state_dir: String) -> Result<Vec<RemoteDevice>, DsError> {
     })
 }
 
-/// Forget a device; its next request is refused. Whether it was paired.
+/// Forget a device: its connections are closed and its next request is
+/// refused. Whether it was paired.
 #[uniffi::export]
 #[allow(clippy::needless_pass_by_value)] // UniFFI hands exports owned values
 pub fn remote_revoke(state_dir: String, fingerprint: String) -> Result<bool, DsError> {
@@ -549,6 +576,46 @@ mod tests {
         assert!(has(&evs, 2.0) && has(&evs, 0.6), "{evs:?}");
         server.set_open_session(None, String::new());
         assert_eq!(c.sessions().unwrap().len(), 0);
+    }
+
+    /// A request that found the old session listed just before the app
+    /// switched must not be served through a second `Session` on its folder.
+    #[test]
+    fn a_session_the_app_closed_is_not_opened_a_second_time() {
+        use futures_executor::block_on;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("S");
+        drop(Session::create(&dir, "S").unwrap());
+        let h = block_on(crate::session::open_session(
+            dir.to_string_lossy().into_owned(),
+            crate::jobs::CancelToken::new(),
+        ))
+        .unwrap();
+        let root = lock(&h.session).root().to_owned();
+        let state = t.path().join("Remote").to_string_lossy().into_owned();
+        let server = RemoteServer::start_at(&state, "Mac", [127, 0, 0, 1].into(), 0).unwrap();
+        let served = |root: &Path| {
+            let mut ran = false;
+            let r = server.sessions.with_session(root, &mut |_| ran = true);
+            assert_eq!(r.is_ok(), ran);
+            ran
+        };
+        server.set_open_session(Some(h.clone()), "S".into());
+        assert!(served(&root), "through the app's handle");
+        server.set_open_session(None, String::new());
+        assert!(!served(&root), "closed in the app: not opened again here");
+        // Sessions served without a handle (`set_sessions`) are still opened here.
+        let other = t.path().join("Other");
+        drop(Session::create(&other, "Other").unwrap());
+        server.set_sessions(vec![RemoteSession {
+            path: other.to_string_lossy().into_owned(),
+            name: "Other".into(),
+        }]);
+        assert!(served(&other));
+        assert!(!served(&root));
+        // Serving the app's session again replaces them.
+        server.set_open_session(Some(h), "S".into());
+        assert!(served(&root) && !served(&other));
     }
 
     #[test]
