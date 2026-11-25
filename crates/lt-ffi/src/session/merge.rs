@@ -21,7 +21,8 @@
 //!
 //! Memory: sources are decoded one at a time, only the merge holds every frame, the
 //! frames are dropped before the DNG is written, its preview develops from a downsampled
-//! copy, and the DNG streams to its temp file (hashed from disk).
+//! copy, and the DNG streams to its temp file (hashed from disk). A merge whose frames
+//! would not fit ([`frame_budget`]) is refused before anything is decoded.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -269,6 +270,78 @@ fn load(decode: Decode<'_>, path: &Path, max_edge: Option<u32>) -> Result<Source
         meta,
         color,
     })
+}
+
+/// Bytes of a decoded frame per pixel (16-bit RGB).
+const FRAME_BYTES_PER_PIXEL: u64 = 6;
+
+/// What a merge's frames may take together: twice this Mac's memory. Every frame is
+/// held whole until the merge ends; past this the merge would only swap, and a folder
+/// of files made to decode huge would take the Mac down with it.
+fn frame_budget() -> u64 {
+    lt_pipeline::cache::physical_memory().saturating_mul(2)
+}
+
+/// `pixels` of `photos` frames held at once fit `limit` bytes, or the error saying so.
+fn fits(pixels: u64, photos: usize, limit: u64) -> Result<(), DsError> {
+    let need = pixels.saturating_mul(FRAME_BYTES_PER_PIXEL);
+    if need <= limit {
+        return Ok(());
+    }
+    let gb = |bytes: u64| bytes.div_ceil(1 << 30);
+    Err(DsError::invalid(format!(
+        "These {photos} photos take about {} GB of memory to merge, more than this Mac \
+         can give them ({} GB). Merge fewer at a time.",
+        gb(need),
+        gb(limit)
+    )))
+}
+
+/// Refuse a merge before anything is decoded: more photos than its kind takes, or
+/// frames that, by what their headers say, don't fit `limit` bytes together.
+fn check_budget(kind: MergeKind, paths: &[PathBuf], limit: u64) -> Result<(), DsError> {
+    let (what, most) = match kind {
+        MergeKind::Hdr => ("An HDR merge", lt_merge::MAX_HDR_FRAMES),
+        MergeKind::Panorama => ("A panorama", lt_merge::MAX_FRAMES),
+        MergeKind::Burst => ("A burst merge", lt_merge::MAX_BURST_FRAMES),
+    };
+    if paths.len() > most {
+        return Err(DsError::invalid(format!(
+            "{what} takes at most {most} photos, got {}",
+            paths.len()
+        )));
+    }
+    // A header that doesn't say counts as nothing: `load_all` counts what is decoded.
+    let pixels = paths
+        .iter()
+        .filter_map(|p| lt_raw::read_metadata(p).ok()?.dimensions)
+        .fold(0u64, |n, d| n.saturating_add(d.pixels()));
+    fits(pixels, paths.len(), limit)
+}
+
+/// Decode every source at full resolution, one at a time (each decode runs in parallel
+/// inside, and only one demosaic buffer exists at once), stopping when the frames
+/// decoded so far no longer fit `limit` bytes together.
+fn load_all(
+    decode: Decode<'_>,
+    paths: &[PathBuf],
+    limit: u64,
+    token: &CancelToken,
+    progress: &dyn lt_merge::Progress,
+) -> Result<Vec<Source>, DsError> {
+    let mut sources = Vec::with_capacity(paths.len());
+    let mut pixels = 0u64;
+    for (i, p) in paths.iter().enumerate() {
+        if token.is_cancelled() {
+            return Err(DsError::Cancelled);
+        }
+        let s = load(decode, p, None)?;
+        pixels = pixels.saturating_add(u64::from(s.frame.w) * u64::from(s.frame.h));
+        fits(pixels, paths.len(), limit)?;
+        sources.push(s);
+        progress.set((i + 1) as f32 / paths.len() as f32);
+    }
+    Ok(sources)
 }
 
 /// A file version: path, size and modification time.
@@ -929,6 +1002,8 @@ impl SessionHandle {
         let keep = kept(options.kind, &signals, paths.len());
         let (rels, paths) = (pick(&rels, &keep), pick(&paths, &keep));
         let signals = pick(&signals, &keep);
+        let budget = frame_budget();
+        check_budget(options.kind, &paths, budget)?;
         // The new photo carries the first selected photo's title, caption and credits.
         let iptc = lock(&self.session).variant(VariantId(variant_ids[0]))?.iptc;
         let monitor = Monitor {
@@ -939,16 +1014,7 @@ impl SessionHandle {
         // The app names the stage from these shares (`MergeModel.Stage`): reading to 0.3,
         // merging to 0.9, then writing the file and registering it.
         let step = |a: f32, b: f32| lt_merge_stage(&monitor, a, b);
-        // One decode at a time: each runs in parallel inside, and only one demosaic
-        // buffer exists at once.
-        let mut sources = Vec::with_capacity(paths.len());
-        for (i, p) in paths.iter().enumerate() {
-            if token.is_cancelled() {
-                return Err(DsError::Cancelled);
-            }
-            sources.push(load(decode, p, None)?);
-            lt_merge::Progress::set(&step(0.0, 0.3), (i + 1) as f32 / paths.len() as f32);
-        }
+        let mut sources = load_all(decode, &paths, budget, token, &step(0.0, 0.3))?;
         let merged = run_merge(&mut sources, options, &signals, &step(0.3, 0.9))?.merged;
         let (ev, frame) = (merged.exposure_ev, merged.frame);
         // Only the reference's description is needed from here on: drop every frame.

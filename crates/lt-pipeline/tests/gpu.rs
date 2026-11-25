@@ -796,10 +796,12 @@ fn oversized_buffers_and_device_loss_are_errors_not_panics() {
     };
     g.set_max_buffer_bytes(Some(1 << 20));
     let e = g.render(ImageKey(6), &raw, &Adjustments::default(), &req);
+    // A size limit, not a failing device.
     assert!(
-        matches!(e, Err(PipelineError::Gpu(ref m)) if m.contains("buffer")),
+        matches!(e, Err(PipelineError::TooLarge(ref m)) if m.contains("buffer")),
         "{e:?}"
     );
+    assert_eq!(g.device_rebuilds(), 0);
     g.set_max_buffer_bytes(None);
     assert!(
         g.render(ImageKey(6), &raw, &Adjustments::default(), &req)
@@ -813,6 +815,41 @@ fn oversized_buffers_and_device_loss_are_errors_not_panics() {
     );
     assert_eq!(g.cached_bases(), 1, "rebuilt after the loss");
     assert_eq!(g.device_rebuilds(), rebuilds + 1);
+}
+
+#[test]
+fn extreme_proportions_render_or_are_refused_as_images_not_as_gpu_failures() {
+    let adj = Adjustments::default();
+    let req = |quality| RenderRequest {
+        quality,
+        ..RenderRequest::new(Size::new(512, 512))
+    };
+    // Past the longest edge an image may have: refused from its size, by
+    // either renderer, before any work is sized from it.
+    let mut long = support::synthetic_raw(2, 4);
+    long.size = Size::new(2, 530_000);
+    long.data = vec![600; 2 * 530_000];
+    let e = cpu_renderer().render(ImageKey(9), &long, &adj, &req(Quality::Preview));
+    assert!(matches!(e, Err(PipelineError::InvalidRaw(_))), "{e:?}");
+    let Some(mut g) = gpu() else { return };
+    let e = g.render(ImageKey(9), &long, &adj, &req(Quality::Preview));
+    assert!(matches!(e, Err(PipelineError::InvalidRaw(_))), "{e:?}");
+    // The longest and narrowest images there can be fit the GPU's dispatch
+    // limits: an error here would be taken for a failing device.
+    let edge = lt_core::raw::MAX_EDGE;
+    for (w, h) in [(2, edge), (edge, 2), (3, edge), (edge, 3)] {
+        let raw = support::synthetic_raw(w, h);
+        for quality in [Quality::Draft, Quality::Preview, Quality::Full] {
+            let r = g.render(
+                ImageKey(u64::from(w) << 20 | u64::from(h)),
+                &raw,
+                &adj,
+                &req(quality),
+            );
+            assert!(r.is_ok(), "{w}x{h} {quality:?}: {:?}", r.err());
+        }
+    }
+    assert_eq!(g.device_rebuilds(), 0);
 }
 
 #[test]

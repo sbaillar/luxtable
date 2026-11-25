@@ -630,7 +630,7 @@ impl Context {
     /// Error unless a buffer of `bytes` fits this device.
     pub fn check_size(&self, what: &str, bytes: u64) -> Result<(), PipelineError> {
         if bytes > self.max_buffer {
-            return Err(PipelineError::Gpu(format!(
+            return Err(PipelineError::TooLarge(format!(
                 "{what} needs a {bytes}-byte buffer; this GPU allows {}",
                 self.max_buffer
             )));

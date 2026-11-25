@@ -330,6 +330,10 @@ pub enum PipelineError {
     NoAdapter,
     #[error("GPU error: {0}")]
     Gpu(String),
+    /// The render needs more than this GPU's buffers hold. The device is fine
+    /// (it is not a [`PipelineError::Gpu`]); the CPU renderer has no such limit.
+    #[error("too large for this GPU: {0}")]
+    TooLarge(String),
     #[error("render cancelled")]
     Cancelled,
 }

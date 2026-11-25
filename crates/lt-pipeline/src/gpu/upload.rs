@@ -47,7 +47,7 @@ impl GpuRenderer {
             )
         };
         if size > max {
-            return Err(PipelineError::Gpu(format!(
+            return Err(PipelineError::TooLarge(format!(
                 "raw needs a {size}-byte buffer; this GPU allows {max}"
             )));
         }

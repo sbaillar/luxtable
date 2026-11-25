@@ -31,7 +31,7 @@ pub use burst::{
     BurstFace, BurstInput, BurstOptions, Composite, MAX_BURST_FRAMES, Patch, PatchKind, merge_burst,
 };
 pub use geom::Mat3;
-pub use hdr::{Deghost, HdrInput, HdrOptions, merge_hdr};
+pub use hdr::{Deghost, HdrInput, HdrOptions, MAX_HDR_FRAMES, merge_hdr};
 pub use image::{Frame, quick_frame};
 pub use pano::{
     DEFAULT_MAX_PIXELS, MAX_FRAMES, PanoInput, PanoOptions, Projection, estimate_bytes,
