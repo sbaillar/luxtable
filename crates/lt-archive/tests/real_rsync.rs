@@ -98,6 +98,55 @@ fn excludes_live_db_and_temp_files_on_both_rsyncs() {
     }
 }
 
+/// A session folder can come from someone else: a link in it that points out of
+/// the session never reaches the archive; one that stays inside is kept as a link.
+#[test]
+fn links_out_of_the_session_are_not_archived_on_both_rsyncs() {
+    for r in rsyncs() {
+        let t = tempfile::tempdir().unwrap();
+        let (s, target) = setup(t.path());
+        let outside = t.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, s.join(name)).unwrap();
+        link("/etc/hosts", "Capture/abs.jpg");
+        link("../../outside/secret.txt", "Capture/up.jpg");
+        link(&outside.to_string_lossy(), "Capture/folder");
+        link("A.ARW", "Capture/inside.ARW");
+        let a = Archiver::new(r.clone(), Some(Arc::new(Snap(false))));
+        let out = a
+            .archive(
+                &s,
+                &target,
+                when(1_790_000_000),
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(
+            out.problems.is_empty(),
+            "{:?}: {:?}",
+            r.flavor(),
+            out.problems
+        );
+        let d = out.dest.join("Capture");
+        for gone in ["abs.jpg", "up.jpg", "folder"] {
+            assert!(
+                fs::symlink_metadata(d.join(gone)).is_err(),
+                "{gone} archived by {:?}",
+                r.flavor()
+            );
+        }
+        assert_eq!(
+            fs::read_link(d.join("inside.ARW")).unwrap(),
+            Path::new("A.ARW"),
+            "{:?}",
+            r.flavor()
+        );
+        assert!(d.join("A.ARW").is_file());
+    }
+}
+
 /// a sidecar edited twice within one second, same size, must still be
 /// archived (rsync 3: `--modify-window=-1`; openrsync: checksum pass).
 #[test]

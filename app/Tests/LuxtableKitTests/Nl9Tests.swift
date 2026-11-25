@@ -176,12 +176,24 @@ final class RecordingModel: NaturalLanguageEditService, @unchecked Sendable {
 
     /// The URLSession transport, answered by a stub protocol (no network in tests).
     @Test func urlSessionTransportReturnsBodyAndStatus() async throws {
-        URLProtocol.registerClass(Nl9StubProtocol.self)
-        defer { URLProtocol.unregisterClass(Nl9StubProtocol.self) }
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [Nl9StubProtocol.self]
+        let transport = JevEditService.transport(over: URLSession(configuration: c))
         var req = URLRequest(url: URL(string: "https://nl9.stub.invalid/v1/systemone")!)
         req.httpMethod = "POST"
-        let (data, status) = try await JevEditService.urlSession(req)
+        let (data, status) = try await transport(req)
         #expect(status == 418 && String(decoding: data, as: UTF8.self) == "stub")
+        // A redirect is the answer: the key and the typed words don't follow it to another host.
+        Nl9StubProtocol.seen.withLock { $0 = [] }
+        var moved = URLRequest(url: URL(string: "https://nl9.stub.invalid/moved")!)
+        moved.httpMethod = "POST"
+        moved.setValue("Bearer k-123", forHTTPHeaderField: "Authorization")
+        let answer = try await transport(moved)
+        #expect(answer.1 == 307, "the redirect, not the other host's answer")
+        #expect(Nl9StubProtocol.seen.withLock { $0 } == ["/moved"], "nothing went to the redirect's target")
+        // The app's own transport is such a session too: no cookies, no cache.
+        let own = BlockingHTTP.makeSession().configuration
+        #expect(own.httpCookieStorage == nil && own.urlCache == nil)
     }
 
     @Test func offErrorsAndMalformed() async {

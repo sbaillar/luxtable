@@ -597,12 +597,14 @@ impl ObjectDestination {
     /// Archive one file at `key`: skipped when the object has the same BLAKE3,
     /// otherwise its previous version is kept (unless `replace_in_place`) and the
     /// file uploaded and verified. Returns the file's hash.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// The object is always asked for first, listed or not: the run's listing is from
+    /// its start, and an object that appeared since (another Mac archiving the same
+    /// folder, a listing that lags) must not be replaced without its copy in the trash.
     fn put_file(
         &self,
         f: &LocalFile,
         key: &str,
-        listed: bool,
         replace_in_place: bool,
         stamp: &str,
         sent: &mut dyn FnMut(u64),
@@ -626,7 +628,7 @@ impl ObjectDestination {
             None => hash_file(&f.path, cancel)?,
         };
         let size = small.as_ref().map_or(f.size, |b| b.len() as u64);
-        if listed && let Some(head) = self.client.head_object(key, cancel)? {
+        if let Some(head) = self.client.head_object(key, cancel)? {
             if head.size == size && head.blake3.as_deref() == Some(hash.as_str()) {
                 sent(size);
                 return Ok(hash);
@@ -780,8 +782,8 @@ impl Destination for ObjectDestination {
         Ok(Some("object storage".into()))
     }
 
-    /// The recorded folder unless another session owns it; else `<name>` when it is
-    /// ours or empty; else `<name> (<id>)`. Only the owner marker is written.
+    /// The recorded folder when it is ours or empty; else `<name>` when it is ours or
+    /// empty; else `<name> (<id>)`. Only the owner marker is written.
     fn claim(
         &self,
         session_dir: &Path,
@@ -819,9 +821,12 @@ impl Destination for ObjectDestination {
             };
         if let Some(name) = recorded.filter(|n| plain_component(n)) {
             let current = self.owner_of(name, cancel).map_err(e)?;
-            if current.as_deref().is_none_or(|o| o == owner)
-                && let Some(c) = claim(name, current)?
-            {
+            // Without a marker the name is only the session's word: free when empty.
+            let free = match current.as_deref() {
+                Some(o) => o == owner,
+                None => self.is_empty(name, cancel).map_err(e)?,
+            };
+            if free && let Some(c) = claim(name, current)? {
                 return Ok(c);
             }
         }
@@ -941,7 +946,6 @@ impl Destination for ObjectDestination {
             let r = self.put_file(
                 f,
                 &key,
-                listed.contains_key(&key),
                 f.rel == SNAPSHOT_REL,
                 &stamp,
                 &mut |n| {

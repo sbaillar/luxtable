@@ -179,6 +179,54 @@ fn put_skip_and_replace_with_trash() {
     );
 }
 
+/// The listing is from the start of the run. An object that appears after it (another
+/// Mac archiving the same folder, a listing that lags) is still someone's archived
+/// file: it goes to the trash before it is replaced.
+#[test]
+fn an_object_missing_from_the_listing_is_kept_before_it_is_replaced() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("S");
+    write(&dir.join("a.jpg"), b"ours");
+    let s3 = Arc::new(MockS3::new());
+    let d = dest_with(&s3, "p", false);
+    let none = AtomicBool::new(false);
+    let claimed = d.claim(&dir, "abc", None, &none).unwrap();
+    let (mock, mut appeared) = (s3.clone(), false);
+    s3.state().hook = Some(Box::new(move |r| {
+        // The first request about the key, after the listing.
+        if !appeared && r.url.ends_with("/p/S/a.jpg") {
+            appeared = true;
+            mock.state().objects.insert(
+                "p/S/a.jpg".into(),
+                mock::MockObject {
+                    data: b"theirs".to_vec(),
+                    meta: BTreeMap::default(),
+                    etag: String::new(),
+                },
+            );
+        }
+    }));
+    let out = d
+        .archive(
+            &source(&dir),
+            &claimed,
+            SystemTime::now(),
+            &mut |_| {},
+            &none,
+        )
+        .unwrap();
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    let s = s3.state();
+    assert_eq!(s.object("p/S/a.jpg").unwrap().data, b"ours");
+    assert_eq!(
+        s.object(&format!("p/{}/S/a.jpg", out.backup_dir))
+            .expect("the previous version is in the trash")
+            .data,
+        b"theirs"
+    );
+    assert_eq!(s.object_deletes(), 0);
+}
+
 #[test]
 fn rejects_are_excluded_and_a_failed_snapshot_is_a_problem() {
     let t = tempfile::tempdir().unwrap();
@@ -528,6 +576,21 @@ fn claims_mirror_the_folder_rules() {
         d.claim(&c, "cccccccc33", None, &none).unwrap().folder,
         "Other (cccccccc)"
     );
+    // Nor on the word of the session's store (its recorded folder).
+    assert_eq!(
+        d.claim(&b, "eeeeeeee55", Some("Other"), &none)
+            .unwrap()
+            .folder,
+        "Trip (eeeeeeee)"
+    );
+    assert!(!s3.state().objects.contains_key("p/Other/.lt-archive-owner"));
+    // A recorded folder with nothing in it yet (a new bucket) is kept.
+    assert_eq!(
+        d.claim(&b, "ffffffff66", Some("Kept"), &none)
+            .unwrap()
+            .folder,
+        "Kept"
+    );
     // Both names taken by others: refused.
     for (folder, owner) in [
         ("Third", "x"),
@@ -694,6 +757,23 @@ fn progress_and_listing_pages() {
         d.client().list("S/", &none).unwrap().len(),
         7,
         "paged list: 5 files, snapshot, marker"
+    );
+    // A service that never stops paging is an error, not an endless listing.
+    let capped = d.client().clone().with_max_list_pages(3);
+    let e = capped.list("S/", &none).unwrap_err();
+    assert!(
+        matches!(&e, ObjectError::Protocol(m) if m.contains("after 3 pages")),
+        "{e}"
+    );
+    assert_eq!(
+        d.client()
+            .clone()
+            .with_max_list_pages(0)
+            .list("S/f0", &none)
+            .unwrap()
+            .len(),
+        1,
+        "at least one page"
     );
     // Second run: everything listed and cached, nothing to do.
     let mut seen = Vec::new();

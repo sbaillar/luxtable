@@ -180,7 +180,9 @@ impl ArchiveTarget {
     /// never share (and overwrite) one archive folder.
     ///
     /// - `recorded`: the folder an earlier run stored in the session; used as
-    ///   long as no other session claims it (so renames keep the folder).
+    ///   long as no other session claims it (so renames keep the folder). One
+    ///   without a marker is used only when it is empty or holds this session's
+    ///   files.
     /// - A pre-existing `<name>` folder (archives made before per-session
     ///   folders) is adopted when its marker is `owner`, or when it has no
     ///   marker and holds this session's files (same relative path, size
@@ -229,9 +231,17 @@ impl ArchiveTarget {
             })
         };
         if let Some(name) = recorded.filter(|n| plain_component(n)) {
-            match owner_of(&self.root.join(name)) {
+            let dir = self.root.join(name);
+            match owner_of(&dir) {
                 Some(o) if o != owner => {} // someone else's now: claim a new one
-                _ => return claim(name.to_owned(), false),
+                Some(_) => return claim(name.to_owned(), false),
+                // No marker: the name is only what the session's own store says (and a
+                // store travels with its folder). Ours when nothing is there yet, or
+                // when it holds this session's files, as for a `<name>` folder below.
+                None if !holds_anything(&dir) || holds_same_files(&dir, session_dir) => {
+                    return claim(name.to_owned(), false);
+                }
+                None => {}
             }
         }
         let legacy = self.root.join(&base);
@@ -447,8 +457,16 @@ pub fn mtime_window_for(path: &Path) -> u32 {
 }
 
 /// One path component that is not `.`/`..` and holds no separator.
-pub(crate) fn plain_component(s: &str) -> bool {
+pub fn plain_component(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\0')
+}
+
+/// Is there anything at `dir` (a file, a link, or a folder with something in it)?
+fn holds_anything(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut rd) => rd.next().is_some(),
+        Err(_) => std::fs::symlink_metadata(dir).is_ok(),
+    }
 }
 
 /// Does `archived` (an unclaimed archive folder) hold `session_dir`'s files?
@@ -911,6 +929,51 @@ mod tests {
             .claim_dest(&b, "bbbbbbbb2222", Some("../evil"))
             .unwrap();
         assert_eq!(c.folder, "Trip (bbbbbbbb)");
+    }
+
+    /// The recorded folder is what the session's own store says, and a store
+    /// travels with its folder: a folder without a marker is not taken on its
+    /// word alone.
+    #[test]
+    fn a_recorded_folder_without_a_marker_must_hold_the_sessions_files() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("archive");
+        // Someone's own folder in the archive root (never archived by Luxtable).
+        session_with(&root.join("Family"), &[("2019/IMG_1.jpg", b"theirs")]);
+        let target = ArchiveTarget::new(&root);
+        let s = t.path().join("Shoot");
+        session_with(&s, &[("Capture/S0.ARW", b"aaaa")]);
+        let c = target.claim_dest(&s, "aaaa1111", Some("Family")).unwrap();
+        assert_eq!(c.folder, "Shoot (aaaa1111)");
+        assert!(!root.join("Family").join(ARCHIVE_OWNER_FILE).exists());
+        assert_eq!(
+            std::fs::read(root.join("Family/2019/IMG_1.jpg")).unwrap(),
+            b"theirs"
+        );
+        // A file or a dangling link in the name's place is not a free folder either.
+        std::fs::write(root.join("plain"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.join("nowhere"), root.join("link")).unwrap();
+        for name in ["plain", "link"] {
+            let c = target.claim_dest(&s, "aaaa1111", Some(name)).unwrap();
+            assert_eq!(c.folder, "Shoot (aaaa1111)", "{name}");
+        }
+        // Nothing there yet (a new target), or an empty folder: the name is kept.
+        for name in ["Fresh", "Empty"] {
+            if name == "Empty" {
+                std::fs::create_dir(root.join(name)).unwrap();
+            }
+            let c = target.claim_dest(&s, "bbbb2222", Some(name)).unwrap();
+            assert_eq!(c.folder, name);
+        }
+        // Its marker was lost, but it holds the session's files: still ours.
+        let mine = root.join("Mine");
+        session_with(&mine, &[("Capture/S0.ARW", b"aaaa")]);
+        let c = target.claim_dest(&s, "cccc3333", Some("Mine")).unwrap();
+        assert_eq!(c.folder, "Mine");
+        assert_eq!(
+            std::fs::read_to_string(mine.join(ARCHIVE_OWNER_FILE)).unwrap(),
+            "cccc3333"
+        );
     }
 
     /// Migration: an archive folder made before per-session folders is

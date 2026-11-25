@@ -1117,6 +1117,7 @@
 "Enhance" = "Verbessern";
 "Enter Full Screen" = "Vollbildmodus aktivieren";
 "Enter a name for the session." = "Gib einen Namen für die Session ein.";
+"Enter the API key for this server: the saved key is only used with the server it was entered for." = "Gib den API-Schlüssel für diesen Server ein: Der gesicherte Schlüssel wird nur mit dem Server verwendet, für den er eingegeben wurde.";
 "Enter the access key ID and the secret access key." = "Gib die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein.";
 "Enter the bucket and its path." = "Gib den Bucket und seinen Pfad ein.";
 "Enter the server address and an API key, then Save." = "Gib die Serveradresse und einen API-Schlüssel ein und klicke dann auf „Sichern“.";
@@ -1828,6 +1829,7 @@
 "Not read" = "Nicht gelesen";
 "Not responding: the archive volume stopped answering. Retried when it's back." = "Keine Antwort: Das Archiv-Volume reagiert nicht mehr. Erneuter Versuch, sobald es wieder da ist.";
 "Not saved to disk" = "Nicht auf dem Volume gesichert";
+"Not saved: plain http:// is only for a server on your own network. Use https:// for %@." = "Nicht gesichert: Unverschlüsseltes http:// ist nur für einen Server in deinem eigenen Netzwerk gedacht. Verwende https:// für %@.";
 "Not set" = "Nicht festgelegt";
 "Not set up" = "Nicht eingerichtet";
 "Not shown yet: %@" = "Noch nicht angezeigt: %@";
@@ -2663,6 +2665,7 @@
 "This Mac's speech model doesn't support English, so voice commands are off." = "Das Sprachmodell dieses Macs unterstützt kein Englisch, daher sind Sprachbefehle aus.";
 "This RAW file is damaged or incomplete — copy it from the card again." = "Diese RAW-Datei ist beschädigt oder unvollständig — kopiere sie erneut von der Karte.";
 "This Session" = "Diese Session";
+"This address is plain http: the API key isn't encrypted on the way. Use it only on your own network." = "Diese Adresse verwendet unverschlüsseltes http: Der API-Schlüssel wird unterwegs nicht verschlüsselt. Verwende sie nur in deinem eigenen Netzwerk.";
 "This blur uses a mode from a newer version of Luxtable: it shows no blur here. Pick Depth or Tilt-Shift to replace it." = "Diese Unschärfe verwendet einen Modus aus einer neueren Version von Luxtable: Hier wird keine Unschärfe angezeigt. Wähle „Tiefe“ oder „Tilt-Shift“, um sie zu ersetzen.";
 "This build has no Google sign-in built in: add your own OAuth client ID first (see “How to set up”)." = "In diesem Build ist keine Google-Anmeldung integriert: Füge zuerst deine eigene OAuth-Client-ID hinzu (siehe „Einrichtung“).";
 "This cheat sheet" = "Diese Übersicht";

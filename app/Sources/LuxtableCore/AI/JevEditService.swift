@@ -31,9 +31,15 @@ public struct JevEditService: NaturalLanguageEditService {
         self.transport = transport
     }
 
-    public static let urlSession: Transport = { request in
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    /// Over a session of its own (no cookies, no cache), with redirects refused (the 3xx
+    /// comes back as the answer): the key and the typed words never follow one to another host.
+    public static let urlSession: Transport = transport(over: BlockingHTTP.makeSession())
+
+    static func transport(over session: URLSession) -> Transport {
+        { request in
+            let (data, response) = try await session.data(for: request, delegate: NoRedirects.shared)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
     }
 
     /// The seven levels (index 3 = no change) and their step multipliers.

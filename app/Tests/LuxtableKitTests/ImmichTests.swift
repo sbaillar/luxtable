@@ -217,7 +217,8 @@ private func immichModel() async -> (AppModel, FakeImmich, WritingExport) {
         model.pathOnMacEntry = "/Volumes/photos"
         #expect(model.canSave)
         await model.save()
-        #expect(key.current == "my-key" && model.keyEntry.isEmpty && model.hasKey && model.message == "Saved.")
+        #expect(key.current == "my-key\nhttps://immich.example.org", "the key, and the server it is for")
+        #expect(s.apiKey == "my-key" && model.keyEntry.isEmpty && model.hasKey && model.message == "Saved.")
         #expect(s.defaults.string(forKey: "immichServerURL") == "https://immich.example.org")
         #expect(!s.defaults.dictionaryRepresentation().values.contains { "\($0)".contains("my-key") }, "never in preferences")
         #expect(model.isSetUp && fake.publish.last == ImmichPublishConfig(xmpSidecars: true, labelTags: true))
@@ -228,13 +229,103 @@ private func immichModel() async -> (AppModel, FakeImmich, WritingExport) {
         // A Keychain that won't delete the key: it stays, and the model says so.
         let published = fake.publish.count
         await model.removeKey()
-        #expect(key.current == "my-key" && model.hasKey)
+        #expect(s.apiKey == "my-key" && model.hasKey)
         #expect(model.message == "The API key couldn't be removed from your Keychain.")
         #expect(fake.publish.count == published)
         key.refuse = false
         await model.removeKey()
         #expect(key.current == nil && !model.hasKey && model.message == "API key removed.")
         #expect(fake.publish.last == .some(nil), "the archive stops publishing")
+    }
+
+    /// The address is a preference (anything running as the user can rewrite it); the key
+    /// is only handed out for the server it was entered for.
+    @Test func theKeyIsOnlyUsedWithTheServerItWasEnteredFor() async {
+        let (s, key) = immichSettings(key: nil)
+        setUp(s)
+        #expect(s.setAPIKey(" my-key "))
+        #expect(s.apiKey == "my-key" && s.hasServer && s.isSetUp && !s.keyIsForAnotherServer)
+        let model = ImmichModel(settings: s)
+        let fake = FakeImmich()
+        model.configure(service: fake, app: makeModel(counts: [1]), watch: false)
+        #expect(model.hasKey && model.server?.apiKey == "my-key")
+        // The preference rewritten behind the app's back: no key, so no request.
+        s.defaults.set("https://elsewhere.example.com", forKey: "immichServerURL")
+        #expect(s.apiKey == nil && !s.hasServer && !s.isSetUp && s.keyIsForAnotherServer && model.server == nil)
+        #expect(s.publishConfig == nil)
+        await model.syncAlbums(every: true)
+        await model.testConnection()
+        #expect(fake.syncs.isEmpty && model.message?.contains("server address") == true)
+        #expect(key.current == "my-key\nhttps://immich.example.org", "kept for its own server")
+        // Another spelling of the same server is the same server.
+        for same in ["https://immich.example.org/", "HTTPS://Immich.Example.org:443/api", "https://immich.example.org/photos"] {
+            s.serverURL = same
+            #expect(s.apiKey == "my-key", "\(same)")
+        }
+        for other in ["http://immich.example.org", "https://immich.example.org:8443", "https://immich.example.org.evil.test",
+                      "https://user@elsewhere.example.com", "not an address", ""] {
+            s.serverURL = other
+            #expect(s.apiKey == nil, "\(other)")
+        }
+        #expect(ImmichSettings.origin(of: " http://NAS.local:80/api ") == "http://nas.local")
+        #expect(ImmichSettings.origin(of: "http://nas.local:2283") == "http://nas.local:2283")
+        #expect(ImmichSettings.origin(of: "ftp://nas.local") == nil && ImmichSettings.origin(of: "nas.local") == nil)
+        // A key saved before keys had a server belongs to the server set when it is first read.
+        let (old, oldKey) = immichSettings(key: " old-key ")
+        setUp(old)
+        #expect(old.apiKey == "old-key" && oldKey.current == "old-key\nhttps://immich.example.org")
+        old.serverURL = "https://elsewhere.example.com"
+        #expect(old.apiKey == nil)
+        // Saved before an address: bound once there is one.
+        let (early, earlyKey) = immichSettings(key: nil)
+        #expect(early.setAPIKey("k") && earlyKey.current == "k" && early.apiKey == "k" && !early.hasServer)
+        early.serverURL = "http://nas.local:2283"
+        #expect(early.apiKey == "k" && earlyKey.current == "k\nhttp://nas.local:2283")
+        #expect(early.setAPIKey(nil) && earlyKey.current == nil && early.apiKey == nil && !early.keyIsForAnotherServer)
+    }
+
+    /// A new address without its key: the saved key (another server's) isn't used, and the
+    /// message asks for this server's.
+    @Test func aNewAddressNeedsItsOwnKey() async {
+        let (s, key) = immichSettings(key: nil)
+        setUp(s)
+        _ = s.setAPIKey("my-key")
+        let model = ImmichModel(settings: s)
+        model.configure(service: FakeImmich(), app: makeModel(counts: [1]), watch: false)
+        #expect(model.hasKey)
+        model.serverEntry = "https://other.example.org"
+        await model.save()
+        #expect(!model.hasKey && !model.isSetUp && model.server == nil)
+        #expect(model.message?.hasPrefix("Saved. Enter the API key for this server") == true)
+        model.keyEntry = "other-key"
+        await model.save()
+        #expect(model.hasKey && model.message == "Saved." && model.server?.apiKey == "other-key")
+        #expect(key.current == "other-key\nhttps://other.example.org")
+    }
+
+    /// Plain http only to a server on this network, and said so; never to one elsewhere.
+    @Test func plainHTTPIsForThisNetworkOnlyAndSaidSo() async {
+        let (s, key) = immichSettings(key: nil)
+        let model = ImmichModel(settings: s)
+        model.configure(service: FakeImmich(), app: makeModel(counts: [1]), watch: false)
+        model.keyEntry = "my-key"
+        for address in ["http://203.0.113.5:2283", "http://immich.example.org", "HTTP://8.8.8.8/api"] {
+            model.serverEntry = address
+            await model.save()
+            #expect(model.message?.hasPrefix("Not saved: plain http:// is only for a server on your own network.") == true,
+                    "\(address)")
+            #expect(s.serverURL.isEmpty && key.current == nil && model.keyEntry == "my-key", "\(address)")
+        }
+        #expect(model.message?.hasSuffix("Use https:// for 8.8.8.8.") == true)
+        model.serverEntry = "http://nas.local:2283"
+        await model.save()
+        #expect(s.serverURL == "http://nas.local:2283" && s.apiKey == "my-key")
+        #expect(model.message == "Saved. This address is plain http: the API key isn't encrypted on the way. Use it only on your own network.")
+        #expect(ImmichSettings.transport(of: "http://192.168.1.20:2283") == .plainLocal)
+        #expect(ImmichSettings.transport(of: "http://nas") == .plainLocal)
+        #expect(ImmichSettings.transport(of: "http://8.8.8.8") == .plainPublic(host: "8.8.8.8"))
+        #expect(ImmichSettings.transport(of: "https://8.8.8.8") == .encrypted)
+        #expect(ImmichSettings.transport(of: "") == .encrypted && ImmichSettings.transport(of: "nas.local") == .encrypted)
     }
 
     @Test func connectionTestAndDetection() async {
@@ -440,6 +531,45 @@ private final class CannedHTTP: ImmichHttp, @unchecked Sendable {
         if path.hasSuffix("/users/me") { return json(#"{"id":"u","name":"Kai","email":"k@example.org","isAdmin":false}"#) }
         if path.hasSuffix("/libraries") { return json(#"{"message":"Forbidden","statusCode":403}"#, 403) }
         throw DsError.Io(message: "offline")
+    }
+}
+
+/// Answers every request 200 and counts them.
+private final class ImmichStub: URLProtocol {
+    nonisolated(unsafe) static var seen = 0
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.seen += 1
+        let r = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"res":"pong"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Suite(.serialized) struct URLSessionImmichHTTPTests {
+    /// The API key goes out over https, or over plain http to a server on this network;
+    /// never in the clear to a host anywhere else.
+    @Test func theKeyNeverCrossesTheInternetInTheClear() throws {
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [ImmichStub.self]
+        let http = URLSessionImmichHTTP(session: URLSession(configuration: c))
+        func ping(_ server: String) throws -> UInt16 {
+            try http.send(request: ImmichHttpRequest(method: "GET", url: "\(server)/api/server/ping",
+                                                     headers: [ImmichHeader(name: "x-api-key", value: "k")], body: Data())).status
+        }
+        ImmichStub.seen = 0
+        for server in ["http://203.0.113.5:2283", "http://immich.example.org", "http://[2001:db8::1]:2283"] {
+            #expect(throws: DsError.self, "\(server)") { _ = try ping(server) }
+        }
+        #expect(ImmichStub.seen == 0, "nothing went out")
+        for server in ["https://immich.example.org", "http://192.168.1.20:2283", "http://nas.local:2283", "http://nas:2283",
+                       "http://127.0.0.1:2283"] {
+            #expect(try ping(server) == 200, "\(server)")
+        }
+        #expect(ImmichStub.seen == 5)
     }
 }
 

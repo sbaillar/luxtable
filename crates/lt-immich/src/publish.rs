@@ -57,6 +57,9 @@ pub enum PublishError {
         "{0} already exists and isn't a developed copy Luxtable made; move it to update this one"
     )]
     Taken(String),
+    /// A folder on the way is a symbolic link (or the path isn't plain names).
+    #[error("{} isn't a real folder inside the session: nothing is written through a link", .0.display())]
+    Linked(PathBuf),
     #[error("{}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
 }
@@ -236,10 +239,32 @@ pub fn developed_rel(original_rel: &str, siblings: &[String], ordinal: u32) -> S
     out
 }
 
+/// `<root>/<rel>` (a folder), with nothing on the way below `root` a symbolic
+/// link. The session folder can come from someone else: a
+/// link in it must never take a write (or a rename) somewhere else. `rel` is
+/// plain names only (no `..`, not absolute).
+pub fn real_dir_below(root: &Path, rel: &str) -> Result<PathBuf, PublishError> {
+    let mut dir = root.to_path_buf();
+    for part in rel.split('/') {
+        if matches!(part, "" | "." | "..") || part.contains('\0') {
+            return Err(PublishError::Linked(root.join(rel)));
+        }
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(md) if md.file_type().is_symlink() => return Err(PublishError::Linked(dir)),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_at(&dir)(e)),
+        }
+    }
+    Ok(dir)
+}
+
 /// `<root>/Developed`, created with its marker. A `Developed` folder that isn't
-/// Luxtable's is refused unless it is empty (then it is marked).
+/// Luxtable's is refused unless it is empty (then it is marked), and so is one
+/// that is a link ([`real_dir_below`]).
 pub fn prepare_developed_dir(root: &Path) -> Result<PathBuf, PublishError> {
-    let dir = root.join(DEVELOPED_DIR);
+    let dir = real_dir_below(root, DEVELOPED_DIR)?;
     let marker = dir.join(DEVELOPED_MARKER);
     if marker.is_file() {
         return Ok(dir);
@@ -269,7 +294,9 @@ pub fn prepare_developed_dir(root: &Path) -> Result<PathBuf, PublishError> {
 
 /// Move the rendered file `staged` to `<root>/<rel>` (replacing the previous
 /// copy). `owned`: the path is a copy Luxtable made ([`PublishState::owns_copy`]);
-/// any other file there is never replaced.
+/// any other file there is never replaced. The copy's folder must be a real
+/// folder below `<root>/Developed` ([`real_dir_below`]): `owned` comes from the
+/// session's own state, so it alone must not let a link choose what is replaced.
 pub fn place_developed(
     root: &Path,
     rel: &str,
@@ -277,11 +304,18 @@ pub fn place_developed(
     owned: bool,
 ) -> Result<PathBuf, PublishError> {
     prepare_developed_dir(root)?;
-    let dest = root.join(rel);
+    let (dir, name) = rel
+        .rsplit_once('/')
+        .filter(|(d, n)| {
+            d.split('/').next() == Some(DEVELOPED_DIR) && !matches!(*n, "" | "." | "..")
+        })
+        .ok_or_else(|| PublishError::Linked(root.join(rel)))?;
+    let parent = real_dir_below(root, dir)?;
+    let parent = parent.as_path();
+    let dest = parent.join(name);
     if !owned && fs::symlink_metadata(&dest).is_ok() {
         return Err(PublishError::Taken(rel.to_owned()));
     }
-    let parent = dest.parent().unwrap_or(root);
     fs::create_dir_all(parent).map_err(io_at(parent))?;
     match fs::rename(staged, &dest) {
         Ok(()) => {}
@@ -541,6 +575,86 @@ mod tests {
         // A missing render is an error.
         assert!(matches!(
             place_developed(&root, "Developed/x.jpg", &t.path().join("gone.jpg"), false),
+            Err(PublishError::Io { .. })
+        ));
+    }
+
+    /// A session folder from someone else: `Developed/Capture` is a link to a
+    /// folder of the user's, and the state says the copy there is ours.
+    #[test]
+    fn placing_never_goes_through_a_link() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("session");
+        let outside = t.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("IMG_1.jpg"), b"the user's own photo").unwrap();
+        prepare_developed_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("Developed/Capture")).unwrap();
+        let staged = t.path().join("staged.jpg");
+        fs::write(&staged, b"render").unwrap();
+        for owned in [true, false] {
+            let e =
+                place_developed(&root, "Developed/Capture/IMG_1.jpg", &staged, owned).unwrap_err();
+            assert!(matches!(e, PublishError::Linked(_)), "{e}");
+            assert!(e.to_string().contains("through a link"), "{e}");
+        }
+        // Deeper, and a new name: nothing is created behind the link either.
+        let e =
+            place_developed(&root, "Developed/Capture/Day 1/new.jpg", &staged, true).unwrap_err();
+        assert!(matches!(e, PublishError::Linked(_)), "{e}");
+        assert_eq!(
+            fs::read(outside.join("IMG_1.jpg")).unwrap(),
+            b"the user's own photo"
+        );
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+        assert_eq!(fs::read(&staged).unwrap(), b"render", "the render stays");
+        // Paths that aren't plain names below Developed/ are refused too.
+        for rel in [
+            "Developed/../x.jpg",
+            "Developed//x.jpg",
+            "Developed/a/..",
+            "Elsewhere/x.jpg",
+            "x.jpg",
+            "/Developed/x.jpg",
+        ] {
+            assert!(
+                matches!(
+                    place_developed(&root, rel, &staged, true),
+                    Err(PublishError::Linked(_))
+                ),
+                "{rel}"
+            );
+        }
+        // A real folder still works, and a link in the copy's place is replaced
+        // (never followed).
+        fs::remove_file(root.join("Developed/Capture")).unwrap();
+        std::os::unix::fs::symlink(outside.join("IMG_1.jpg"), root.join("Developed/l.jpg"))
+            .unwrap();
+        let dest = place_developed(&root, "Developed/l.jpg", &staged, true).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"render");
+        assert!(
+            !fs::symlink_metadata(&dest)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read(outside.join("IMG_1.jpg")).unwrap(),
+            b"the user's own photo"
+        );
+        // `Developed` itself as a link (to a folder that even has our marker).
+        let linked = t.path().join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(outside.join(DEVELOPED_MARKER), b"").unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join(DEVELOPED_DIR)).unwrap();
+        assert!(matches!(
+            prepare_developed_dir(&linked),
+            Err(PublishError::Linked(_))
+        ));
+        assert!(real_dir_below(&linked, "a\0b").is_err());
+        // A folder that can't be looked at is an I/O error, not a link.
+        assert!(matches!(
+            real_dir_below(&dest, "x/y"),
             Err(PublishError::Io { .. })
         ));
     }

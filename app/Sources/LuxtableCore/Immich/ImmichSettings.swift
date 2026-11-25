@@ -58,8 +58,8 @@ public struct ImmichAlbumRule: Codable, Equatable, Hashable, Sendable, Identifia
 
 /// Settings ▸ Immich. The server address, the path mapping, the album rules and the
 /// options are preferences; the API key lives only in the Keychain, never in
-/// preferences or files. `@unchecked`: UserDefaults is thread-safe; the item is
-/// Sendable closures.
+/// preferences or files, and with it the server it was entered for (`apiKey`).
+/// `@unchecked`: UserDefaults is thread-safe; the item is Sendable closures.
 public struct ImmichSettings: @unchecked Sendable {
     public static let service = "app.luxtable.Luxtable.immich"
     static let urlKey = "immichServerURL"
@@ -95,8 +95,68 @@ public struct ImmichSettings: @unchecked Sendable {
         nonmutating set { set(newValue, Self.urlKey) }
     }
 
+    /// The API key, when it was entered for the server set now (nil otherwise).
+    ///
+    /// The address is a preference, which anything running as the user can rewrite; the
+    /// key must not follow it to another server. So the Keychain item holds the key and,
+    /// on a second line, the server it was saved for (`origin(of:)`), and the key is only
+    /// handed out for that server. A key saved before this (one line) belongs to the server
+    /// set when it is first read.
     public var apiKey: String? {
-        apiKeyItem.read().map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        guard let stored = storedKey else { return nil }
+        let origin = Self.origin(of: serverURL)
+        guard let server = stored.server else {
+            if let origin { _ = apiKeyItem.write("\(stored.key)\n\(origin)") }
+            return stored.key
+        }
+        return server == origin ? stored.key : nil
+    }
+
+    /// A key is saved, but it was entered for another server than the one set now.
+    public var keyIsForAnotherServer: Bool { storedKey != nil && apiKey == nil }
+
+    /// Save `key` for the server set now (nil or "": forget it). Whether the Keychain took it.
+    public func setAPIKey(_ key: String?) -> Bool {
+        let k = (key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty else { return apiKeyItem.write(nil) }
+        return apiKeyItem.write(Self.origin(of: serverURL).map { "\(k)\n\($0)" } ?? k)
+    }
+
+    /// The Keychain item's key and the server on its second line (nil: saved before keys had one).
+    private var storedKey: (key: String, server: String?)? {
+        let lines = (apiKeyItem.read() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let key = lines.first, !key.isEmpty else { return nil }
+        return (key, lines.count > 1 ? lines[1] : nil)
+    }
+
+    /// `scheme://host[:port]` of a server address, lowercased, without the scheme's own
+    /// port (nil: not an http(s) address).
+    static func origin(of address: String) -> String? {
+        guard let c = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = c.host?.lowercased(), !host.isEmpty else { return nil }
+        let port = c.port.flatMap { $0 == (scheme == "https" ? 443 : 80) ? nil : $0 }
+        return "\(scheme)://\(host)" + (port.map { ":\($0)" } ?? "")
+    }
+
+    /// How a server address would be reached.
+    public enum Transport: Equatable, Sendable {
+        /// https, or not an address yet.
+        case encrypted
+        /// Plain http to a server on this network: allowed, and not encrypted.
+        case plainLocal
+        /// Plain http to `host`, which isn't on this network: refused.
+        case plainPublic(host: String)
+    }
+
+    /// Plain http is for a server on this network only (`BlockingHTTP.allowsPlainHTTP`, the
+    /// rule the requests are held to): anywhere else the API key would cross the internet
+    /// in the clear.
+    static func transport(of address: String) -> Transport {
+        guard let c = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme?.lowercased() == "http", let host = c.host, !host.isEmpty else { return .encrypted }
+        return BlockingHTTP.allowsPlainHTTP(host: host) ? .plainLocal : .plainPublic(host: host)
     }
 
     /// Where Immich sees the archive's folder (e.g. `/mnt/photos`) …

@@ -123,14 +123,15 @@ public struct RustImmichService: ImmichService {
     }
 }
 
-/// `ImmichHttp` over `BlockingHTTP` (Rust calls it on a worker thread): http (Immich on
-/// the local network often has no TLS) and https; redirects refused, so the API key never
+/// `ImmichHttp` over `BlockingHTTP` (Rust calls it on a worker thread): https, or plain
+/// http to a server on this network only (Immich at home often has no TLS; anywhere else
+/// the API key would cross the internet in the clear); redirects refused, so the key never
 /// follows one to another host.
 public final class URLSessionImmichHTTP: ImmichHttp, @unchecked Sendable {
     let http: BlockingHTTP
 
     public init(session: URLSession = BlockingHTTP.makeSession()) {
-        http = BlockingHTTP(session: session, schemes: .httpsOrHTTP, timeout: 60)
+        http = BlockingHTTP(session: session, schemes: .httpsOrLocalHTTP, timeout: 60)
     }
 
     public func send(request: ImmichHttpRequest) throws -> ImmichHttpResponse {
