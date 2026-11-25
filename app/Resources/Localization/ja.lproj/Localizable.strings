@@ -1933,6 +1933,7 @@
 "Paired devices" = "ペアリング済みのデバイス";
 "Pairing QR code" = "ペアリング用 QR コード";
 "Pairing code %@" = "ペアリングコード %@";
+"Pairing stopped after three wrong codes. If that wasn't you, another device on this network tried to pair." = "誤ったコードが 3 回入力されたため、ペアリングを中止しました。心当たりがない場合は、このネットワーク上の別のデバイスがペアリングを試みました。";
 "Pan" = "パン";
 "Panels" = "パネル";
 "Part of Luxtable." = "Luxtable に含まれています。";
