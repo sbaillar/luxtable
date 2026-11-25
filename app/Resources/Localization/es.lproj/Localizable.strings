@@ -1933,6 +1933,7 @@
 "Paired devices" = "Dispositivos enlazados";
 "Pairing QR code" = "Código QR de enlace";
 "Pairing code %@" = "Código de enlace %@";
+"Pairing stopped after three wrong codes. If that wasn't you, another device on this network tried to pair." = "El enlace se detuvo tras tres códigos incorrectos. Si no fuiste tú, otro dispositivo de esta red intentó enlazarse.";
 "Pan" = "Desplazar";
 "Panels" = "Paneles";
 "Part of Luxtable." = "Forma parte de Luxtable.";

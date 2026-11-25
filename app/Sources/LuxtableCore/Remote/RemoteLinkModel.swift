@@ -39,6 +39,13 @@ public final class RemoteLinkModel {
     @ObservationIgnored public private(set) var served: LinkSession?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var pairingDeadline: Date?
+    /// A window found closed this close to its deadline expired (the server's
+    /// clock and this one differ a little); earlier, wrong codes closed it.
+    static let expirySlack: TimeInterval = 2
+    /// Shown when wrong codes closed the pairing window.
+    static var closedByWrongCodes: String {
+        String(localized: "Pairing stopped after three wrong codes. If that wasn't you, another device on this network tried to pair.")
+    }
     /// Session roots a device changed (the app reloads the open one).
     @ObservationIgnored public var onSessionsChanged: @MainActor ([String]) -> Void = { _ in }
 
@@ -113,6 +120,7 @@ public final class RemoteLinkModel {
 
     public func beginPairing(now: Date = Date()) {
         guard let server else { return }
+        if error == Self.closedByWrongCodes { error = nil }
         let p = server.beginPairing(host: host)
         pairing = p
         pairingDeadline = now.addingTimeInterval(p.expiresIn)
@@ -141,7 +149,7 @@ public final class RemoteLinkModel {
         }
     }
 
-    /// Forget a device: its next request is refused.
+    /// Forget a device: its connections are closed and its next request is refused.
     public func revoke(_ device: LinkedDevice) {
         run { try self.backend.revoke(stateDir: self.stateDir, fingerprint: device.fingerprint) }
     }
@@ -162,7 +170,8 @@ public final class RemoteLinkModel {
     }
 
     /// One poll (every second while serving): status, sessions a device
-    /// changed, and whether pairing finished or expired.
+    /// changed, and whether pairing finished, expired or was closed by wrong
+    /// codes (the user is told: someone else on the network may have tried).
     public func tick(now: Date = Date()) {
         guard let server else { return }
         status = server.status()
@@ -171,9 +180,16 @@ public final class RemoteLinkModel {
         guard pairing != nil else { return }
         let before = devices.count
         reloadDevices()
-        if devices.count > before || pairingDeadline.map({ now >= $0 }) ?? false {
+        guard let deadline = pairingDeadline else { return }
+        if devices.count > before {
             pairing = nil // a code works once; the server closed the window
             pairingDeadline = nil
+        } else if now >= deadline {
+            cancelPairing() // the server's own clock stops while the Mac sleeps
+        } else if !server.pairingOpen {
+            pairing = nil
+            pairingDeadline = nil
+            if now < deadline.addingTimeInterval(-Self.expirySlack) { error = Self.closedByWrongCodes }
         }
     }
 

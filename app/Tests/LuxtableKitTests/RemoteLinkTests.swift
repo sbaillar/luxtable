@@ -11,6 +11,7 @@ import Testing
         var session: LinkSession?
         var stopped = false
         var cancelled = false
+        var pairingOpen = true
         var nextStatus = LinkStatus()
         var changed: [String] = []
         let port: UInt16 = 4242
@@ -145,10 +146,41 @@ import Testing
         link.beginPairing(now: t0)
         link.tick(now: t0.addingTimeInterval(301))
         #expect(link.pairing == nil, "expired")
+        #expect(backend.server.cancelled, "and closed on the server, whose own clock stops in sleep")
+        backend.server.cancelled = false
         link.beginPairing(now: t0)
         link.cancelPairing()
         #expect(link.pairing == nil && backend.server.cancelled)
         #expect(link.qrImage == nil)
+        link.stop()
+    }
+
+    @Test func aWindowClosedByWrongCodesIsReported() {
+        let backend = FakeBackend()
+        let link = makeLink(backend)
+        link.setEnabled(true)
+        let t0 = Date(timeIntervalSince1970: 1000)
+        link.beginPairing(now: t0)
+        backend.server.pairingOpen = false // three wrong confirmations
+        link.tick(now: t0.addingTimeInterval(10))
+        #expect(link.pairing == nil, "the code no longer works: it isn't shown")
+        #expect(link.error?.contains("three wrong codes") == true)
+        #expect(!backend.server.cancelled)
+        // Pairing again clears the notice.
+        backend.server.pairingOpen = true
+        link.beginPairing(now: t0)
+        #expect(link.error == nil && link.pairing != nil)
+        // Closed by the server's own clock a moment before ours: expired, nobody to report.
+        backend.server.pairingOpen = false
+        link.tick(now: t0.addingTimeInterval(299))
+        #expect(link.pairing == nil && link.error == nil)
+        // A device that pairs is never reported as wrong codes.
+        backend.server.pairingOpen = true
+        link.beginPairing(now: t0)
+        backend.server.pairingOpen = false
+        backend.devicesList = [Self.device(1)]
+        link.tick(now: t0.addingTimeInterval(10))
+        #expect(link.pairing == nil && link.error == nil && link.devices.count == 1)
         link.stop()
     }
 
@@ -238,7 +270,9 @@ import Testing
         server.serve(nil)
         let p = server.beginPairing(host: "localhost")
         #expect(p.code.count == 6 && p.expiresIn == 300 && p.qrPayload.contains("localhost:\(server.port)"))
+        #expect(server.pairingOpen)
         server.cancelPairing()
+        #expect(!server.pairingOpen)
         #expect(server.status() == LinkStatus())
         #expect(server.takeChangedSessions().isEmpty)
         #expect(try backend.devices(stateDir: dir).isEmpty)

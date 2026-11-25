@@ -283,6 +283,9 @@ pub(crate) struct Window {
     code: String,
     token: String,
     expires: Instant,
+    /// The same deadline on the wall clock: the monotonic clock stops while
+    /// the Mac sleeps, and a code must not outlive a nap.
+    expires_wall: SystemTime,
     attempts_left: u32,
 }
 
@@ -296,6 +299,7 @@ impl Window {
             code: code.clone(),
             token: token.clone(),
             expires: Instant::now() + ttl,
+            expires_wall: SystemTime::now() + ttl,
             attempts_left: MAX_ATTEMPTS,
         };
         (
@@ -313,7 +317,12 @@ impl Window {
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        Instant::now() < self.expires && self.attempts_left > 0
+        self.is_open_at(Instant::now(), SystemTime::now())
+    }
+
+    /// Open until either clock passes the deadline.
+    fn is_open_at(&self, now: Instant, wall: SystemTime) -> bool {
+        now < self.expires && wall < self.expires_wall && self.attempts_left > 0
     }
 
     pub(crate) fn secret(&self, kind: Secret) -> &str {
@@ -545,6 +554,13 @@ mod tests {
         assert!(!w.fail(), "third wrong confirmation closes it");
         let (w, _) = Window::open(Duration::ZERO);
         assert!(!w.is_open());
+        // The Mac slept through the deadline: the monotonic clock didn't
+        // move, the wall clock did.
+        let (w, _) = Window::open(PAIRING_TTL);
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        assert!(w.is_open_at(now, wall));
+        assert!(!w.is_open_at(now, wall + PAIRING_TTL));
+        assert!(!w.is_open_at(now + PAIRING_TTL, wall));
         assert_ne!(
             w.id(),
             Window::open(PAIRING_TTL).0.id(),

@@ -5803,6 +5803,9 @@
 /* LuxtableMac/Views/DevicesSettingsView.swift */
 "Pairing code %@" = "Pairing code %@";
 
+/* LuxtableCore/Remote/RemoteLinkModel.swift */
+"Pairing stopped after three wrong codes. If that wasn't you, another device on this network tried to pair." = "Pairing stopped after three wrong codes. If that wasn't you, another device on this network tried to pair.";
+
 /* LuxtableCore/Viewer/CanvasInteraction.swift */
 "Pan" = "Pan";
 

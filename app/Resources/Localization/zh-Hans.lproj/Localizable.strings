@@ -1933,6 +1933,7 @@
 "Paired devices" = "已配对的设备";
 "Pairing QR code" = "配对二维码";
 "Pairing code %@" = "配对代码 %@";
+"Pairing stopped after three wrong codes. If that wasn't you, another device on this network tried to pair." = "输入三次错误代码后，配对已停止。如果不是你本人操作，说明此网络上的另一台设备曾尝试配对。";
 "Pan" = "平移";
 "Panels" = "面板";
 "Part of Luxtable." = "Luxtable 的一部分。";

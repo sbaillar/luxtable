@@ -59,6 +59,9 @@ public protocol LinkServer: AnyObject, Sendable {
     func serve(_ session: LinkSession?)
     func beginPairing(host: String) -> LinkPairing
     func cancelPairing()
+    /// A pairing window is open (it closes when a device pairs, after three
+    /// wrong codes, and when it expires).
+    var pairingOpen: Bool { get }
     func status() -> LinkStatus
     /// Session roots a device changed since the last call.
     func takeChangedSessions() -> [String]
@@ -121,6 +124,8 @@ final class RustLinkServer: LinkServer, @unchecked Sendable {
     }
 
     func cancelPairing() { server.cancelPairing() }
+
+    var pairingOpen: Bool { server.pairingOpen() }
 
     func status() -> LinkStatus {
         let s = server.status()

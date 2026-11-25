@@ -1933,6 +1933,7 @@
 "Paired devices" = "Appareils jumelés";
 "Pairing QR code" = "Code QR de jumelage";
 "Pairing code %@" = "Code de jumelage %@";
+"Pairing stopped after three wrong codes. If that wasn't you, another device on this network tried to pair." = "Le jumelage s’est arrêté après trois codes erronés. Si ce n’était pas vous, un autre appareil de ce réseau a tenté de se jumeler.";
 "Pan" = "Déplacer";
 "Panels" = "Panneaux";
 "Part of Luxtable." = "Fait partie de Luxtable.";
