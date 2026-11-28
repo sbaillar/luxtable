@@ -365,7 +365,7 @@ brew install --cask sbaillar/luxtable/luxtable
 
 The full name (`tap/cask`) makes Homebrew trust this one cask and nothing else in the tap, which is how Homebrew 6 and later install from a third-party tap ([Tap Trust](https://docs.brew.sh/Tap-Trust)). Homebrew checks the download against the SHA-256 in the cask. The cask lives in [sbaillar/homebrew-luxtable](https://github.com/sbaillar/homebrew-luxtable).
 
-Or download the disk image from [Releases](https://github.com/sbaillar/luxtable/releases) (`Luxtable-X.Y.Z-macos-arm64.dmg`), open it and drag Luxtable to Applications. To check a download, compare `shasum -a 256 Luxtable-X.Y.Z-macos-arm64.dmg` with the SHA-256 GitHub shows next to the file on the release page.
+Or download the disk image from [Releases](https://github.com/sbaillar/luxtable/releases) (`Luxtable-X.Y.Z-macos-arm64.dmg`), open it and drag Luxtable to Applications. To check a download, compare `shasum -a 256 Luxtable-X.Y.Z-macos-arm64.dmg` with the SHA-256 GitHub shows next to the file on the release page. That shows the file arrived whole; to check who signed the app in it, see [SECURITY.md](SECURITY.md).
 
 Either way, the app is self-signed (Luxtable's own certificate) and not notarized by Apple, so macOS blocks the first launch: open Luxtable once, then go to System Settings ▸ Privacy & Security and choose **Open Anyway**. From then on Luxtable updates itself (Settings ▸ Updates); `brew upgrade --cask luxtable` works too.
 
