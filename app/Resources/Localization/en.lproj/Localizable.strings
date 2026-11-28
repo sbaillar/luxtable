@@ -4810,6 +4810,9 @@
 /* LuxtableCore/App/FolderOpenCheck.swift */
 "Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed.";
 
+/* LuxtableMac/Views/Import/ImportSheet.swift */
+"Luxtable opened this card by itself, so it hasn’t read its photos yet." = "Luxtable opened this card by itself, so it hasn’t read its photos yet.";
+
 /* LuxtableCore/AI/Upscale/UpscaleModel.swift */
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable.";
 
@@ -7110,6 +7113,9 @@
 
 /* LuxtableUI/Views/People/PeopleViews.swift */
 "Show Only %@" = "Show Only %@";
+
+/* LuxtableMac/Views/Import/ImportSheet.swift */
+"Show Previews" = "Show Previews";
 
 /* LuxtableUI/Views/Map/MapBrowser.swift */
 "Show Selected" = "Show Selected";

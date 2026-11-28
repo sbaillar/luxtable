@@ -1602,6 +1602,7 @@
 "Luxtable isn’t allowed to read your Photos library. Turn it on in System Settings ▸ Privacy & Security ▸ Photos, then try again." = "Luxtable には写真ライブラリを読み取る許可がありません。「システム設定」▸「プライバシーとセキュリティ」▸「写真」でオンにしてから、もう一度お試しください。";
 "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar." = "Luxtable の外観はそのままです。パネル、キー、いくつかの名前を手が慣れている場所に移動するだけです。「設定」▸「使い慣れた操作」でいつでも変更できます。";
 "Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable はこのフォルダとそのサブフォルダ内の写真を一覧表示し、レーティングや編集内容をフォルダ内の .lt という隠しフォルダに保存します。写真自体は変更されません。";
+"Luxtable opened this card by itself, so it hasn’t read its photos yet." = "Luxtable がこのカードを自動的に開いたため、まだ写真を読み込んでいません。";
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable は RealESRGAN_x2plus（BSD 3-Clause License、67 MB）を作者の GitHub リリースからダウンロードして変換し、この Mac に保存します（約 34 MB）。その学習データ（DIV2K、Flickr2K、OST）は非営利の研究目的でのみ利用が許諾されています。Luxtable の Apache-2.0 ライセンスはこれらの条件に優先しません。条件の遵守はユーザの責任となります。詳しくは“Luxtable” ▸ “Luxtable について”を参照してください。";
 "Luxtable's own phrase rules" = "Luxtable 独自のフレーズルール";
 "Luxtable, or nothing yet" = "Luxtable、またはまだなし";
@@ -2369,6 +2370,7 @@
 "Show History" = "履歴を表示";
 "Show Map" = "マップを表示";
 "Show Only %@" = "%@ だけを表示";
+"Show Previews" = "プレビューを表示";
 "Show Selected" = "選択項目を表示";
 "Show Selection in Viewer" = "選択範囲をビューアに表示";
 "Show Welcome Again" = "ようこそ画面をもう一度表示";

@@ -1602,6 +1602,7 @@
 "Luxtable isn’t allowed to read your Photos library. Turn it on in System Settings ▸ Privacy & Security ▸ Photos, then try again." = "Luxtable n’est pas autorisé à lire votre photothèque Photos. Activez l’accès dans Réglages Système ▸ Confidentialité et sécurité ▸ Photos, puis réessayez.";
 "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar." = "Luxtable conserve son propre style. Ceci ne fait que placer les panneaux, les touches et quelques noms là où vos mains les attendent. Modifiable à tout moment dans Réglages ▸ Familier.";
 "Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable liste les photos de ce dossier et de ses sous-dossiers, et conserve ses notes et retouches dans un dossier caché nommé .lt à l’intérieur. Vos photos ne sont pas modifiées.";
+"Luxtable opened this card by itself, so it hasn’t read its photos yet." = "Luxtable a ouvert cette carte de lui-même : il n’a donc pas encore lu ses photos.";
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable va télécharger RealESRGAN_x2plus (licence BSD 3-Clause, 67 MB) depuis la publication GitHub de ses auteurs, le convertir et le conserver sur ce Mac (environ 34 MB). Ses données d’entraînement (DIV2K, Flickr2K, OST) sont sous licence pour la recherche non commerciale uniquement. La licence Apache-2.0 de Luxtable ne prévaut pas sur ces conditions ; il vous appartient de les respecter. Les détails figurent dans Luxtable ▸ À propos de Luxtable.";
 "Luxtable's own phrase rules" = "Règles de phrases propres à Luxtable";
 "Luxtable, or nothing yet" = "Luxtable, ou rien pour l’instant";
@@ -2369,6 +2370,7 @@
 "Show History" = "Afficher l’historique";
 "Show Map" = "Afficher la carte";
 "Show Only %@" = "Afficher uniquement %@";
+"Show Previews" = "Afficher les aperçus";
 "Show Selected" = "Afficher la sélection";
 "Show Selection in Viewer" = "Afficher la sélection dans la visionneuse";
 "Show Welcome Again" = "Revoir l’écran de bienvenue";

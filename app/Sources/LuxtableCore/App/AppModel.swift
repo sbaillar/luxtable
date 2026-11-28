@@ -535,6 +535,9 @@ public final class AppModel {
     /// A folder the Finder asked Luxtable to open before `start()` finished (the launch
     /// itself was "open this folder"): opened by `openPendingFolder()` instead of the last session.
     public private(set) var pendingFolder: URL?
+    /// The card whose import sheet opened by itself when it was inserted (`CardCoordinator`):
+    /// that sheet shows no thumbnails until the user is at it (`ImportModel.holdsPreviews`).
+    @ObservationIgnored public internal(set) var cardShownUnasked: URL?
     /// The file the Finder gave when `pendingFolder` is its folder.
     @ObservationIgnored private var pendingFile: URL?
     @ObservationIgnored private var hasStarted = false
@@ -1115,6 +1118,7 @@ public final class AppModel {
     /// Called by the window when any sheet closes (the card coordinator presents a queued card).
     public func sheetDidClose() {
         cleanUpStaging()
+        cardShownUnasked = nil
         cardCoordinator?.sheetDidClose()
     }
 

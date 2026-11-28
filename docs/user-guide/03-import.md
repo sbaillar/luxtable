@@ -1,6 +1,6 @@
 # Importing from a memory card
 
-Insert a card and choose **File ▸ Import from Card…** (`⇧⌘I`) or the **Import** button. The import sheet lists the photos on the card. You can also import from any folder (**Choose Folder…**), or **Browse Card** to look at a card read-only without copying anything.
+Insert a card and choose **File ▸ Import from Card…** (`⇧⌘I`) or the **Import** button. The import sheet lists the photos on the card. When the sheet opens by itself because you inserted a card, it lists the files first and shows their thumbnails as soon as you move the pointer over it or click in it (or choose **Show Previews**): Luxtable doesn't read into a card's photos before you are there. You can also import from any folder (**Choose Folder…**), or **Browse Card** to look at a card read-only without copying anything.
 
 ![An import in progress (demo mode simulates the card).](../screenshots/import-card.png)
 

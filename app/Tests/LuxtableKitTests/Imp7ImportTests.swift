@@ -347,6 +347,38 @@ final class Imp7Box<T>: @unchecked Sendable {
         #expect(thumbs.cached(url, card: "CARD-A") != nil && thumbs.cached(url, card: "CARD-B") == nil)
     }
 
+    /// A sheet that opened by itself for an inserted card lists the card but reads into
+    /// none of its files (camera data here, thumbnails in the view) until the user is at it.
+    @Test func aSheetThatOpenedByItselfReadsNoFileUntilTheUserIsThere() async {
+        let service = CountingScans()
+        let traits = VolumeTraits(isLocal: true, isEjectable: true, isRemovable: true, uuid: "IMP7")
+        let m = ImportModel(volume: card, importer: service, sessions: MockSessionStore(counts: [1]), existingSessions: [],
+                            nameTemplate: "{text}", renameTemplate: "{camera}_{original}",
+                            inspector: StaticVolumeInspector([card.standardizedFileURL.path: traits]), registry: ImportRegistry(),
+                            holdsPreviews: true, onImported: { _ in })
+        await m.scan()
+        await m.settleAux()
+        #expect(m.candidates.count == 2 && m.holdsPreviews, "the card is listed")
+        #expect(m.previewMeta.isEmpty, "nothing was read from its files")
+        #expect(m.renamePreview(count: 1) == ["_A.ARW"], "\(m.renamePreview(count: 1))")
+        m.showPreviews()
+        await m.settleAux()
+        #expect(!m.holdsPreviews && m.renamePreview(count: 1) == ["ILCE-1_A.ARW"])
+        m.showPreviews() // nothing more to release
+        // A click in the sheet says the same as the pointer over it.
+        for act in [{ (m: ImportModel) in m.selectAll() }, { $0.selectNone() }, { $0.toggle($0.candidates[0]) }] {
+            let held = ImportModel(volume: card, importer: service, sessions: MockSessionStore(counts: [1]), existingSessions: [],
+                                   nameTemplate: "{text}", renameTemplate: "{original}",
+                                   inspector: StaticVolumeInspector([card.standardizedFileURL.path: traits]),
+                                   registry: ImportRegistry(), holdsPreviews: true, onImported: { _ in })
+            await held.scan()
+            act(held)
+            #expect(!held.holdsPreviews)
+        }
+        // A sheet the user opened holds nothing back.
+        #expect(!sheet(card, service: service, store: MockSessionStore(counts: [1])).holdsPreviews)
+    }
+
     /// L3 + L4 + M1: damaged copies are announced, the preview reads the real
     /// camera, and a selection that can't fit can't start.
     @Test func sheetAnnouncesDamageReadsCamerasAndChecksSpace() async {

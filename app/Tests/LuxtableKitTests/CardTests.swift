@@ -37,6 +37,14 @@ private func coordinatorHarness(mode: AppMode, mounted: [URL] = [], store: Offer
         events.onMount?(card.url)
         await c.settle()
         #expect(app.sheet == .importCard(card.url))
+        // Nobody asked for this sheet: it lists the card and reads into no file until the user is at it.
+        #expect(app.cardShownUnasked == card.url)
+        #expect(ImportModel(model: app, volume: card.url).holdsPreviews)
+        #expect(!ImportModel(model: app, volume: nil).holdsPreviews, "File ▸ Import: the user opened it")
+        app.sheet = nil
+        app.sheetDidClose()
+        #expect(app.cardShownUnasked == nil)
+        #expect(!ImportModel(model: app, volume: card.url).holdsPreviews, "opened again by the user")
         c.stop()
     }
 

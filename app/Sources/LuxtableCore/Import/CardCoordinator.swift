@@ -108,6 +108,7 @@ public final class CardCoordinator {
         if atLaunch, store.contains(id) { return }
         store.insert(id)
         if app.sheet == nil {
+            app.cardShownUnasked = url // nobody asked for this sheet: it lists, it doesn't read into files yet
             app.sheet = .importCard(url)
         } else if case .importCard = app.sheet {
             // C1: a card mounted where the open sheet's card was may be another
@@ -122,7 +123,9 @@ public final class CardCoordinator {
     /// Call when any sheet closes: present the next queued card.
     public func sheetDidClose() {
         guard let app, app.sheet == nil, !queue.isEmpty else { return }
-        app.sheet = .importCard(queue.removeFirst())
+        let next = queue.removeFirst()
+        app.cardShownUnasked = next
+        app.sheet = .importCard(next)
     }
 
     public func cardRemoved(_ url: URL) {

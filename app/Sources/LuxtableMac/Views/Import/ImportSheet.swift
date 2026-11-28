@@ -34,6 +34,8 @@ struct ImportSheet: View {
         }
         .frame(width: 920, height: 640)
         .background(DS.panelBackground)
+        // A sheet that opened by itself for an inserted card shows its thumbnails once the user is at it.
+        .onHover { if $0 { importer.showPreviews() } }
         .task { await importer.findCardIfNeeded(source: WorkspaceVolumeEvents()) }
         .onAppear { if model.canImportExternal { devices.start() } }
     }
@@ -145,6 +147,10 @@ private struct CandidateGrid: View {
                 Text("\(importer.selected.count) of \(importer.candidates.count) selected")
                     .font(DS.Font.label).foregroundStyle(DS.textSecondary)
                 Spacer()
+                if importer.holdsPreviews {
+                    Button("Show Previews") { importer.showPreviews() }
+                        .help("Luxtable opened this card by itself, so it hasn’t read its photos yet.")
+                }
                 Button("Select All") { importer.selectAll() }
                 Button("None") { importer.selectNone() }
             }
@@ -158,6 +164,7 @@ private struct CandidateGrid: View {
                     ForEach(importer.candidates) { c in
                         Button { importer.toggle(c) } label: {
                             CandidateTile(candidate: c, selected: importer.isSelected(c), locked: importer.isLocked(c),
+                                          held: importer.holdsPreviews,
                                           card: importer.volumeID, thumbnails: thumbnails)
                         }
                         .buttonStyle(.plain)
@@ -178,6 +185,8 @@ private struct CandidateTile: View {
     let candidate: ImportCandidate
     let selected: Bool
     let locked: Bool
+    /// No thumbnail is read from the card yet (`ImportModel.holdsPreviews`).
+    var held = false
     /// The card's volume id: thumbnails of another card never show here (C1).
     let card: String?
     let thumbnails: ImportThumbnails
@@ -229,7 +238,8 @@ private struct CandidateTile: View {
                 .font(DS.Font.caption).foregroundStyle(DS.textSecondary).lineLimit(1)
         }
         .opacity(locked ? 0.4 : (selected ? 1 : 0.7))
-        .task(id: "\(card ?? "")|\(candidate.url.path)") {
+        .task(id: "\(held)|\(card ?? "")|\(candidate.url.path)") {
+            guard !held else { return }
             image = thumbnails.cached(candidate.url, card: card)
             if image == nil { image = await thumbnails.thumbnail(for: candidate.url, card: card) }
         }
