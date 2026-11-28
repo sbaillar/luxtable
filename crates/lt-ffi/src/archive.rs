@@ -1244,6 +1244,10 @@ impl ArchiveManager {
             entries[i].handle = handle.clone();
             i
         } else {
+            // A folder opened in place that is archived from now on (Archive This Folder)
+            // takes the place of its "not archived" entry.
+            let store = PathBuf::from(handle.root().unwrap_or_default());
+            entries.retain(|e| e.source.is_ok() || e.store != store);
             entries.push(self.inner.new_entry(handle.clone(), key));
             self.inner.poke();
             entries.len() - 1

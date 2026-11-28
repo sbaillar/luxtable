@@ -1141,6 +1141,9 @@
 /* LuxtableCore/Import/ImportReport.swift */
 "A different card is in the reader. It was scanned again; check the selection and import." = "A different card is in the reader. It was scanned again; check the selection and import.";
 
+/* LuxtableMac/Views/Archive/ArchivePopover.swift */
+"A folder you open is archived only when you choose this. Everything in the folder is then copied to the archive, like a session." = "A folder you open is archived only when you choose this. Everything in the folder is then copied to the archive, like a session.";
+
 /* LuxtableCore/Immich/ImmichModel.swift */
 "A full-size JPEG with every edit, in the session's Developed folder; the archive carries it to Immich" = "A full-size JPEG with every edit, in the session's Developed folder; the archive carries it to Immich";
 
@@ -1692,6 +1695,9 @@
 
 /* LuxtableCore/Model/ToolTab.swift, LuxtableCore/Onboarding/OnboardingModel.swift, LuxtableCore/Plugins/NativeFeatures.swift, LuxtableMac/Views/Archive/ArchiveSettingsView.swift, LuxtableMac/Views/PreferencesView.swift */
 "Archive" = "Archive";
+
+/* LuxtableMac/Views/Archive/ArchivePopover.swift */
+"Archive This Folder" = "Archive This Folder";
 
 /* LuxtableMac/Views/Archive/ArchivePopover.swift */
 "Archive every open session now" = "Archive every open session now";
@@ -4801,6 +4807,9 @@
 /* LuxtableMac/Views/OnboardingView.swift */
 "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar." = "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar.";
 
+/* LuxtableCore/App/FolderOpenCheck.swift */
+"Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed.";
+
 /* LuxtableCore/AI/Upscale/UpscaleModel.swift */
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable.";
 
@@ -5701,6 +5710,9 @@
 /* LuxtableCore/Browser/EmptyStates.swift */
 "Open a session" = "Open a session";
 
+/* LuxtableCore/App/FolderOpenCheck.swift */
+"Open as Session" = "Open as Session";
+
 /* LuxtableMac/Views/Lightroom/ImportReportView.swift */
 "Open as Session…" = "Open as Session…";
 
@@ -5733,6 +5745,9 @@
 
 /* LuxtableMac/Views/AppleLibrary/AppleLibraryImportSheet.swift */
 "Open “%@” as Session…" = "Open “%@” as Session…";
+
+/* LuxtableCore/App/FolderOpenCheck.swift */
+"Open “%@” as a session?" = "Open “%@” as a session?";
 
 /* LuxtableCore/App/RecentSessions.swift */
 "Opened %@" = "Opened %@";
@@ -9520,6 +9535,9 @@
 /* LuxtableCore/Voice/VoicePhraseBook.swift */
 "“%@” can’t be heard as one command: try other words (“photo”, “number” and “the next” at the start are taken)." = "“%@” can’t be heard as one command: try other words (“photo”, “number” and “the next” at the start are taken).";
 
+/* LuxtableCore/App/FolderOpenCheck.swift */
+"“%@” can’t be opened as a session: choose a folder of photos, not your home folder, a whole disk or a hidden folder." = "“%@” can’t be opened as a session: choose a folder of photos, not your home folder, a whole disk or a hidden folder.";
+
 /* LuxtableCore/CaptureOne/C1Settings.swift, LuxtableCore/CaptureOne/C1SettingsStores.swift */
 "“%@” couldn't be saved" = "“%@” couldn't be saved";
 
@@ -9558,6 +9576,9 @@
 
 /* LuxtableCore/Plugins/PluginContent.swift */
 "“%@” is claimed by %@; neither is used" = "“%@” is claimed by %@; neither is used";
+
+/* LuxtableCore/App/FolderOpenCheck.swift */
+"“%@” is in this folder, and Luxtable opens whole folders." = "“%@” is in this folder, and Luxtable opens whole folders.";
 
 /* LuxtableCore/Keyboard/KeyBindings.swift */
 "“%@” is reserved." = "“%@” is reserved.";

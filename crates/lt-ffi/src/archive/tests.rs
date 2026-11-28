@@ -1841,4 +1841,45 @@ fn move_to_selects_after_an_archive_run_leaves_one_copy() {
     assert!(m.shutdown(5000).unwrap());
 }
 
+/// A folder opened in place is registered as "not archived" until the user chooses
+/// Archive This Folder; registering it again then schedules it.
+#[test]
+fn a_folder_opened_in_place_joins_the_archive_when_the_user_asks() {
+    let t = tempfile::tempdir().unwrap();
+    let shoot = t.path().join("shoot");
+    fs::create_dir(&shoot).unwrap();
+    for f in originals(t.path()).iter().take(2) {
+        fs::copy(f, shoot.join(f.file_name().unwrap())).unwrap();
+    }
+    let probe = Probe {
+        volume_ok: |_| Ok(()),
+        ..Probe::RAW
+    };
+    let h =
+        Arc::new(open_in_place(&shoot, None, None, &probe, &|| false, &mut |_, _, _| {}).unwrap());
+    let target = t.path().join("archive");
+    fs::create_dir(&target).unwrap();
+    let m = manager(
+        config(&target, t.path()),
+        Arc::new(real_check),
+        Arc::new(SystemRunner),
+        PathBuf::from("/usr/bin/rsync"),
+    );
+    assert!(!m.register_session(h.clone()).unwrap());
+    m.sync_now().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let st = m.status().unwrap();
+    assert_eq!(st.runs.len(), 0, "nothing is copied before the user asks");
+    let why = st.sessions[0].not_archivable.clone().unwrap();
+    assert!(why.contains("Archive This Folder"), "{why}");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+
+    h.archive_this_folder().unwrap();
+    assert!(m.register_session(h.clone()).unwrap());
+    let st = m.status().unwrap();
+    assert_eq!(st.sessions.len(), 1, "one line for the folder, not two");
+    assert_eq!(st.sessions[0].not_archivable, None);
+    assert!(m.shutdown(5000).unwrap());
+}
+
 mod object;

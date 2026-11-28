@@ -16,6 +16,16 @@ public protocol SessionClosing: SessionStore {
     func close(_ session: SessionInfo) async
 }
 
+/// Stores whose folders opened in place are archived only once the user asks (lt-session):
+/// opening a folder must not copy everything in it to the archive by itself.
+public protocol InPlaceArchiving: SessionStore {
+    /// Whether `session`, a folder opened in place, is archived. nil: the question doesn't
+    /// arise (a session made by import always is; a card or read-only folder never is).
+    func archivesInPlace(_ session: SessionInfo) async -> Bool?
+    /// Archive This Folder: archive it like a session from now on.
+    func archiveThisFolder(_ session: SessionInfo) async throws
+}
+
 /// Stores that resolve a bare photo id in the session loaded last first: an open that a
 /// newer one superseded after loading points the store back at the session shown.
 public protocol CurrentSessionPointing: SessionStore {

@@ -10,7 +10,7 @@ Everything in Luxtable happens in a session: a folder of photos and their sideca
 - **Open** (`⌘O`): choose a recent session, or **Choose Folder…** to open any folder. **File ▸ Open Recent** lists recent sessions; one on a drive that isn't connected is shown greyed out with the reason. **Browse All Sessions in Library** in the same sheet opens the [Library](05-library.md#library-mode) instead.
 - **Close Session** (`⌥⌘W`): closes it. Nothing is deleted, and it stays in the Sessions list.
 
-You can also open a folder from the Finder: drag it onto the Luxtable icon in the Dock, or Control-click it and choose **Open With ▸ Luxtable**.
+You can also open a folder from the Finder: drag it onto the Luxtable icon in the Dock or onto the window, or Control-click it and choose **Open With ▸ Luxtable**. A folder that isn't a session yet is opened this way only after you confirm, because opening it writes Luxtable's `.lt` folder into it (a photo you drop means the folder it is in, and the question says so). Luxtable doesn't open your home folder itself, a whole disk it would write to, or a hidden folder as a session: choose a folder of photos inside it. A memory card or a read-only disk can be opened as a whole; nothing is written to it.
 
 ## Folders opened in place
 

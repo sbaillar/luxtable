@@ -109,7 +109,7 @@ extension FolderSessionStore: FolderSessionOpening {
 /// Edits cross as `lt_core::Adjustments` JSON via `AdjustmentsCodec`, overlaid
 /// on the JSON last read so fields the app doesn't model are preserved.
 public actor RustSessionStore: CurrentSessionPointing, FolderSessionOpening, UserActivityObserving, SessionMoveReporting, SessionCreating,
-    SessionClosing, DerivedPhotoAdding {
+    SessionClosing, DerivedPhotoAdding, InPlaceArchiving {
     /// The preset to apply to photos when a folder open first registers them (L1).
     public typealias AutoApplyProvider = @Sendable () async -> Preset?
 
@@ -436,6 +436,15 @@ public actor RustSessionStore: CurrentSessionPointing, FolderSessionOpening, Use
     /// [arc6] The open handle of `session` for archiving (never opens one).
     public func archiveHandle(for session: SessionInfo) -> SessionHandle? {
         handles[session.id]
+    }
+
+    public func archivesInPlace(_ session: SessionInfo) -> Bool? {
+        handles[session.id].flatMap { try? $0.archivesInPlace() }
+    }
+
+    public func archiveThisFolder(_ session: SessionInfo) async throws {
+        guard let h = handles[session.id] else { throw MockError.notFound("session \(session.name)") }
+        do { try h.archiveThisFolder() } catch let e as DsError { throw Self.mapped(e) }
     }
 
     private func handle(for session: SessionInfo) async throws -> SessionHandle {

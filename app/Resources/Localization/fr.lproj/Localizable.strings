@@ -379,6 +379,7 @@
 "A count after “next” moves only at the end of a phrase or before “photos”: “next three stars” is next, then three stars. “next to” and “skip for” do nothing." = "Un nombre après « next » ne déplace qu’en fin de phrase ou avant « photos » : « next three stars » signifie suivante, puis trois étoiles. « next to » et « skip for » ne font rien.";
 "A dark photo" = "Une photo sombre";
 "A different card is in the reader. It was scanned again; check the selection and import." = "Une autre carte est dans le lecteur. Elle a été analysée à nouveau ; vérifiez la sélection et importez.";
+"A folder you open is archived only when you choose this. Everything in the folder is then copied to the archive, like a session." = "Un dossier que vous ouvrez n’est archivé que si vous choisissez ceci. Tout ce qu’il contient est alors copié dans l’archive, comme une session.";
 "A full-size JPEG with every edit, in the session's Developed folder; the archive carries it to Immich" = "Un JPEG en taille réelle avec toutes les modifications, dans le dossier Developed de la session ; l’archive le transmet à Immich";
 "A landscape: richer colour and crisper detail." = "Un paysage : couleurs plus riches et détails plus nets.";
 "A landscape: warm, late-day light." = "Un paysage : lumière chaude de fin de journée.";
@@ -563,6 +564,7 @@
 "Approve" = "Approuver";
 "Approximate" = "Approximatif";
 "Archive" = "Archive";
+"Archive This Folder" = "Archiver ce dossier";
 "Archive every open session now" = "Archiver toutes les sessions ouvertes maintenant";
 "Archive folder" = "Dossier d’archive";
 "Archive off" = "Archive désactivée";
@@ -1599,6 +1601,7 @@
 "Luxtable is already running or still closing" = "Luxtable est déjà ouvert ou encore en cours de fermeture";
 "Luxtable isn’t allowed to read your Photos library. Turn it on in System Settings ▸ Privacy & Security ▸ Photos, then try again." = "Luxtable n’est pas autorisé à lire votre photothèque Photos. Activez l’accès dans Réglages Système ▸ Confidentialité et sécurité ▸ Photos, puis réessayez.";
 "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar." = "Luxtable conserve son propre style. Ceci ne fait que placer les panneaux, les touches et quelques noms là où vos mains les attendent. Modifiable à tout moment dans Réglages ▸ Familier.";
+"Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable liste les photos de ce dossier et de ses sous-dossiers, et conserve ses notes et retouches dans un dossier caché nommé .lt à l’intérieur. Vos photos ne sont pas modifiées.";
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable va télécharger RealESRGAN_x2plus (licence BSD 3-Clause, 67 MB) depuis la publication GitHub de ses auteurs, le convertir et le conserver sur ce Mac (environ 34 MB). Ses données d’entraînement (DIV2K, Flickr2K, OST) sont sous licence pour la recherche non commerciale uniquement. La licence Apache-2.0 de Luxtable ne prévaut pas sur ces conditions ; il vous appartient de les respecter. Les détails figurent dans Luxtable ▸ À propos de Luxtable.";
 "Luxtable's own phrase rules" = "Règles de phrases propres à Luxtable";
 "Luxtable, or nothing yet" = "Luxtable, ou rien pour l’instant";
@@ -1899,6 +1902,7 @@
 "Open Session" = "Ouvrir la session";
 "Open System Settings" = "Ouvrir Réglages Système";
 "Open a session" = "Ouvrir une session";
+"Open as Session" = "Ouvrir comme session";
 "Open as Session…" = "Ouvrir comme session…";
 "Open in" = "Ouvrir dans";
 "Open in Session" = "Ouvrir dans la session";
@@ -1910,6 +1914,7 @@
 "Open the import sheet when a card is inserted" = "Ouvrir la fenêtre d’importation à l’insertion d’une carte";
 "Open the session to search it." = "Ouvrez la session pour y effectuer une recherche.";
 "Open “%@” as Session…" = "Ouvrir « %@ » comme session…";
+"Open “%@” as a session?" = "Ouvrir « %@ » comme session ?";
 "Opened %@" = "%@ ouverte";
 "Opened Sessions" = "Sessions ouvertes";
 "Opening %@" = "Ouverture de %@";
@@ -3172,6 +3177,7 @@
 "“%@” already exists in %@." = "« %@ » existe déjà dans %@.";
 "“%@” already means %@." = "« %@ » signifie déjà %@.";
 "“%@” can’t be heard as one command: try other words (“photo”, “number” and “the next” at the start are taken)." = "« %@ » ne peut pas être entendu comme une seule commande : essayez d’autres mots (« photo », « number » et « the next » en début de phrase sont réservés).";
+"“%@” can’t be opened as a session: choose a folder of photos, not your home folder, a whole disk or a hidden folder." = "« %@ » ne peut pas être ouvert comme session : choisissez un dossier de photos, pas votre dossier de départ, un disque entier ou un dossier caché.";
 "“%@” couldn't be saved" = "Impossible d’enregistrer « %@ »";
 "“%@” found at %@" = "« %@ » trouvé à %@";
 "“%@” goes to the macOS Trash and leaves this session, with its edits." = "« %@ » va dans la corbeille de macOS et quitte cette session, avec ses retouches.";
@@ -3185,6 +3191,7 @@
 "“%@” is already your phrase for %@." = "« %@ » est déjà votre phrase pour %@.";
 "“%@” is already your phrase for %@; remove it first." = "« %@ » est déjà votre phrase pour %@ ; supprimez-la d’abord.";
 "“%@” is claimed by %@; neither is used" = "« %@ » est revendiqué par %@ ; aucun des deux n’est utilisé";
+"“%@” is in this folder, and Luxtable opens whole folders." = "« %@ » se trouve dans ce dossier, et Luxtable ouvre des dossiers entiers.";
 "“%@” is reserved." = "« %@ » est réservé.";
 "“%@” is still open: %lld changes couldn’t be saved (%@)" = "« %@ » est toujours ouverte : %lld modifications n’ont pas pu être enregistrées (%@)";
 "“%@” is still open: 1 change couldn’t be saved (%@)" = "« %@ » est toujours ouverte : 1 modification n’a pas pu être enregistrée (%@)";

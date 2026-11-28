@@ -379,6 +379,7 @@
 "A count after “next” moves only at the end of a phrase or before “photos”: “next three stars” is next, then three stars. “next to” and “skip for” do nothing." = "Eine Zahl nach „next“ bewegt nur am Ende einer Phrase oder vor „photos“: „next three stars“ ist „next“, dann drei Sterne. „next to“ und „skip for“ bewirken nichts.";
 "A dark photo" = "Ein dunkles Foto";
 "A different card is in the reader. It was scanned again; check the selection and import." = "Im Lesegerät steckt eine andere Karte. Sie wurde erneut gescannt; prüfe die Auswahl und importiere.";
+"A folder you open is archived only when you choose this. Everything in the folder is then copied to the archive, like a session." = "Ein Ordner, den du öffnest, wird nur archiviert, wenn du dies wählst. Dann wird alles im Ordner wie eine Session ins Archiv kopiert.";
 "A full-size JPEG with every edit, in the session's Developed folder; the archive carries it to Immich" = "Ein JPEG in voller Größe mit allen Bearbeitungen im Ordner „Developed“ der Session; das Archiv bringt es zu Immich";
 "A landscape: richer colour and crisper detail." = "Eine Landschaft: sattere Farben und knackigere Details.";
 "A landscape: warm, late-day light." = "Eine Landschaft: warmes Licht am späten Tag.";
@@ -563,6 +564,7 @@
 "Approve" = "Genehmigen";
 "Approximate" = "Ungefähr";
 "Archive" = "Archiv";
+"Archive This Folder" = "Diesen Ordner archivieren";
 "Archive every open session now" = "Alle offenen Sessions jetzt archivieren";
 "Archive folder" = "Archivordner";
 "Archive off" = "Archiv aus";
@@ -1599,6 +1601,7 @@
 "Luxtable is already running or still closing" = "Luxtable läuft bereits oder wird noch beendet";
 "Luxtable isn’t allowed to read your Photos library. Turn it on in System Settings ▸ Privacy & Security ▸ Photos, then try again." = "Luxtable darf deine Fotos-Mediathek nicht lesen. Erlaube es unter Systemeinstellungen ▸ Datenschutz & Sicherheit ▸ Fotos und versuche es dann erneut.";
 "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar." = "Luxtable behält sein eigenes Aussehen. Dies verschiebt nur Bereiche, Tasten und einige Namen dorthin, wo deine Hände sie erwarten. Ändere es jederzeit unter „Einstellungen“ ▸ „Vertraut“.";
+"Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable listet die Fotos in diesem Ordner und seinen Unterordnern auf und speichert Bewertungen und Bearbeitungen in einem versteckten Ordner namens .lt darin. Deine Fotos werden nicht verändert.";
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable lädt RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) aus dem GitHub-Release seiner Autoren, konvertiert es und speichert es auf diesem Mac (ca. 34 MB). Seine Trainingsdaten (DIV2K, Flickr2K, OST) sind nur für nicht-kommerzielle Forschung lizenziert. Die Apache-2.0-Lizenz von Luxtable hebt diese Bedingungen nicht auf; ihre Einhaltung liegt bei dir. Details findest du unter Luxtable ▸ Über Luxtable.";
 "Luxtable's own phrase rules" = "Luxtables eigene Satzregeln";
 "Luxtable, or nothing yet" = "Luxtable, oder noch nichts";
@@ -1899,6 +1902,7 @@
 "Open Session" = "Session öffnen";
 "Open System Settings" = "Systemeinstellungen öffnen";
 "Open a session" = "Session öffnen";
+"Open as Session" = "Als Session öffnen";
 "Open as Session…" = "Als Session öffnen…";
 "Open in" = "Öffnen in";
 "Open in Session" = "In Session öffnen";
@@ -1910,6 +1914,7 @@
 "Open the import sheet when a card is inserted" = "Importfenster öffnen, wenn eine Karte eingesetzt wird";
 "Open the session to search it." = "Öffne die Session, um sie zu durchsuchen.";
 "Open “%@” as Session…" = "„%@“ als Session öffnen…";
+"Open “%@” as a session?" = "„%@“ als Session öffnen?";
 "Opened %@" = "%@ geöffnet";
 "Opened Sessions" = "Geöffnete Sessions";
 "Opening %@" = "%@ wird geöffnet";
@@ -3172,6 +3177,7 @@
 "“%@” already exists in %@." = "„%@“ existiert bereits in %@.";
 "“%@” already means %@." = "„%1$@“ bedeutet bereits %2$@.";
 "“%@” can’t be heard as one command: try other words (“photo”, “number” and “the next” at the start are taken)." = "„%@“ kann nicht als ein Befehl erkannt werden: Versuche andere Wörter („photo“, „number“ und „the next“ am Anfang sind belegt).";
+"“%@” can’t be opened as a session: choose a folder of photos, not your home folder, a whole disk or a hidden folder." = "„%@“ kann nicht als Session geöffnet werden: Wähle einen Ordner mit Fotos, nicht deinen Benutzerordner, ein ganzes Laufwerk oder einen versteckten Ordner.";
 "“%@” couldn't be saved" = "„%@“ konnte nicht gesichert werden";
 "“%@” found at %@" = "„%@“ gefunden unter %@";
 "“%@” goes to the macOS Trash and leaves this session, with its edits." = "„%@“ wird in den macOS-Papierkorb gelegt und verlässt diese Session, mit seinen Bearbeitungen.";
@@ -3185,6 +3191,7 @@
 "“%@” is already your phrase for %@." = "„%1$@“ ist bereits deine Phrase für %2$@.";
 "“%@” is already your phrase for %@; remove it first." = "„%1$@“ ist bereits deine Phrase für %2$@; entferne sie zuerst.";
 "“%@” is claimed by %@; neither is used" = "„%@“ wird von %@ beansprucht; keines wird verwendet";
+"“%@” is in this folder, and Luxtable opens whole folders." = "„%@“ liegt in diesem Ordner, und Luxtable öffnet ganze Ordner.";
 "“%@” is reserved." = "„%@“ ist reserviert.";
 "“%@” is still open: %lld changes couldn’t be saved (%@)" = "„%@“ ist noch geöffnet: %lld Änderungen konnten nicht gesichert werden (%@)";
 "“%@” is still open: 1 change couldn’t be saved (%@)" = "„%@“ ist noch geöffnet: 1 Änderung konnte nicht gesichert werden (%@)";

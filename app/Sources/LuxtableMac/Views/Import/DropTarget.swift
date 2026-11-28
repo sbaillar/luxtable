@@ -45,7 +45,8 @@ struct PhotoDropTarget: ViewModifier {
         let opener = (model as AnyObject) as? any FolderOpening
         switch DropRouter.route([url], mode: model.mode, canOpenFolders: opener != nil) {
         case .openFolder(let folder):
-            Task { await opener?.openFolder(folder) }
+            // Asked first when the folder isn't a session yet (a dropped file means its folder).
+            Task { await model.openUnpicked(folder, file: folder == url ? nil : url) }
         case .importSheet(let folder):
             model.sheet = .importCard(folder)
         case .ignore:

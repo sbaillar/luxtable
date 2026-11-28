@@ -29,6 +29,7 @@ public struct LuxtableApp: App {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
         let model = AppModel.live()
         model.confirmClose = SessionCloseAlert.ask // Close Session asks while jobs run
+        model.confirmOpen = OpenFolderAlert.ask // a dropped folder isn't a session until the user says so
         model.openSamples = SampleLauncher.live(mode: model.mode)
         UpscaleService.shared.confirmDownload = UpscaleService.askDownload // its terms, once
         _model = State(initialValue: model)
@@ -200,6 +201,19 @@ extension SessionCloseAlert {
         alert.alertStyle = .warning
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: SessionCloseAlert.confirm)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
+extension OpenFolderAlert {
+    /// The app's question: Cancel (⏎) or Open as Session.
+    @MainActor
+    static func ask(_ spec: OpenFolderAlert) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = spec.title
+        alert.informativeText = spec.message
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.addButton(withTitle: OpenFolderAlert.confirm)
         return alert.runModal() == .alertSecondButtonReturn
     }
 }

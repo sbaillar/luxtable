@@ -482,6 +482,9 @@ pub struct SessionHandle {
     /// Background work the last open left for [`SessionHandle::hash_pending`].
     pending: Mutex<PendingWork>,
     meta: Mutex<HashMap<String, CachedMeta>>,
+    /// A folder opened in place is archived only once the user asked for it
+    /// ([`SessionHandle::archive_this_folder`]), or when it was archived before.
+    archive_in_place: std::sync::atomic::AtomicBool,
 }
 
 /// What an open could not decide by stat alone.
@@ -944,6 +947,20 @@ fn store_for(
 
 // ------------------------------------------------------------ archiving ---
 
+/// Why a folder opened in place isn't archived until the user asks: opening a folder
+/// (a drop, the Finder) must not copy everything in it to the archive by itself.
+const NOT_OPTED_IN: &str =
+    "this folder was opened in place: it is archived once you choose Archive This Folder";
+
+/// In the store: the user chose to archive this folder (kept for the next open).
+const ARCHIVE_OPT_IN_REL: &str = ".lt/archive-in-place";
+
+/// Whether the in-place session stored at `root` is archived: the user asked for it,
+/// or an earlier version already archived it (its runs claimed a folder in the archive).
+fn archives_in_place(root: &Path) -> bool {
+    root.join(ARCHIVE_OPT_IN_REL).is_file() || crate::archive::archived_as(root).is_some()
+}
+
 /// What [`crate::archive`] needs from a session (fields stay private here).
 impl SessionHandle {
     /// The folder rsync archives, or why this session can't be archived: an
@@ -953,7 +970,13 @@ impl SessionHandle {
     pub(crate) fn archive_source(&self) -> Result<PathBuf, String> {
         match &self.in_place {
             None => Ok(lock(&self.session).root().to_path_buf()),
-            Some(folder) if self.report.store_on_volume => Ok(folder.clone()),
+            Some(folder) if self.report.store_on_volume => {
+                if self.archive_in_place.load(std::sync::atomic::Ordering::Relaxed) {
+                    Ok(folder.clone())
+                } else {
+                    Err(NOT_OPTED_IN.into())
+                }
+            }
             Some(_) => Err(
                 "on a card, a read-only volume, in a Capture One session or a photo library, where Luxtable never writes: import it to archive it"
                     .into(),
@@ -1183,6 +1206,7 @@ pub(crate) fn open_in_place_with(
             verify: sync.verify,
             held: sync.held,
         }),
+        archive_in_place: archives_in_place(&root).into(),
         meta: Mutex::new(cache),
     })
 }
@@ -1290,6 +1314,7 @@ impl SessionHandle {
             plain_root: Some(root.clone()),
             report,
             pending: Mutex::new(PendingWork::default()),
+            archive_in_place: true.into(),
         }
     }
 
@@ -2044,6 +2069,38 @@ impl SessionHandle {
     /// Where the index and sidecars are.
     pub fn root(&self) -> Result<String, DsError> {
         guard(|| Ok(lock(&self.session).root().to_string_lossy().into_owned()))
+    }
+
+    /// Whether this folder opened in place is archived: `None` when the question
+    /// doesn't arise (a session made by import is always archived; a folder whose
+    /// store is elsewhere, on a card or a read-only volume, never is).
+    pub fn archives_in_place(&self) -> Result<Option<bool>, DsError> {
+        guard(|| {
+            let asks = self.in_place.is_some() && self.report.store_on_volume;
+            Ok(asks.then(|| {
+                self.archive_in_place
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            }))
+        })
+    }
+
+    /// Archive This Folder: from now on this folder opened in place is archived like
+    /// a session (remembered in its store). `InvalidArgument` when it can't be (see
+    /// [`SessionHandle::archives_in_place`]).
+    pub fn archive_this_folder(&self) -> Result<(), DsError> {
+        guard(|| {
+            if self.in_place.is_none() || !self.report.store_on_volume {
+                return Err(DsError::invalid(
+                    "this session isn't a folder opened in place on a disk it can be archived from",
+                ));
+            }
+            self.check_folder()?;
+            let root = lock(&self.session).root().to_path_buf();
+            lt_fsutil::write_atomic(&root.join(ARCHIVE_OPT_IN_REL), b"")?;
+            self.archive_in_place
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        })
     }
 
     /// The user's folder for an in-place session.
@@ -2941,6 +2998,68 @@ mod tests {
             again.report.store_on_volume,
             "the earlier store keeps its edits"
         );
+    }
+
+    /// Opening a folder never puts it in the archive by itself: only Archive This
+    /// Folder does (kept for the next open), or its having been archived before.
+    #[test]
+    fn a_folder_opened_in_place_is_archived_only_once_asked() {
+        let d = folder(&[("a.ARW", b"aaaa")]);
+        let h = open(d.path());
+        assert_eq!(h.archives_in_place().unwrap(), Some(false));
+        assert_eq!(h.archive_source(), Err(NOT_OPTED_IN.into()));
+        h.archive_this_folder().unwrap();
+        assert_eq!(h.archives_in_place().unwrap(), Some(true));
+        assert_eq!(
+            h.archive_source().unwrap(),
+            d.path().canonicalize().unwrap()
+        );
+        drop(h);
+        let again = open(d.path());
+        assert_eq!(again.archives_in_place().unwrap(), Some(true));
+        assert!(again.archive_source().is_ok());
+
+        // Archived by an earlier version (its runs claimed a folder): it stays archived.
+        let d = folder(&[("a.ARW", b"aaaa")]);
+        drop(open(d.path()));
+        let identity = d.path().join(".lt/session/.lt/archive.json");
+        fs::create_dir_all(identity.parent().unwrap()).unwrap();
+        fs::write(&identity, br#"{"id":"0123456789abcdef","folder":"shoot"}"#).unwrap();
+        assert_eq!(open(d.path()).archives_in_place().unwrap(), Some(true));
+
+        // A store kept elsewhere (a card, a read-only disk) is never archived: nothing to ask.
+        let card = folder(&[("a.ARW", b"aaaa")]);
+        let store = tempfile::tempdir().unwrap();
+        let probe = Probe {
+            volume_ok: |_| Err("read-only card".into()),
+            ..FAKE
+        };
+        let fb = store.path().join("store");
+        let h = open_in_place(
+            card.path(),
+            Some(&fb),
+            None,
+            &probe,
+            &|| false,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(h.archives_in_place().unwrap(), None);
+        assert!(matches!(
+            h.archive_this_folder(),
+            Err(DsError::InvalidArgument { .. })
+        ));
+        assert!(!card.path().join(".lt").exists() && !fb.join(ARCHIVE_OPT_IN_REL).exists());
+
+        // A session made by import is always archived.
+        let t = tempfile::tempdir().unwrap();
+        let plain = SessionHandle::plain(Session::create(&t.path().join("s"), "s").unwrap());
+        assert_eq!(plain.archives_in_place().unwrap(), None);
+        assert!(plain.archive_source().is_ok());
+        assert!(matches!(
+            plain.archive_this_folder(),
+            Err(DsError::InvalidArgument { .. })
+        ));
     }
 
     #[test]
