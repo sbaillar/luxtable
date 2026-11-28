@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row};
 
+use lt_lr::TextBudget;
+
 use crate::error::{AppleError, IoAt, Result};
 use crate::limits::{MAX_DB_BYTES, MAX_TEXT, cap_text};
 
@@ -110,9 +112,30 @@ pub(crate) struct Db<'a> {
     pub ctx: Ctx<'a>,
     pub conn: Connection,
     pub tables: HashSet<String>,
+    /// The text kept from it (see [`TextBudget`]).
+    pub budget: TextBudget,
 }
 
-impl Db<'_> {
+impl<'a> Db<'a> {
+    /// The open `copy` of a database (see [`open`]), with the text budget of its size.
+    pub fn new(ctx: Ctx<'a>, conn: Connection, tables: HashSet<String>, copy: &Path) -> Self {
+        Self {
+            ctx,
+            conn,
+            tables,
+            budget: TextBudget::for_source(fs::metadata(copy).map_or(0, |m| m.len())),
+        }
+    }
+
+    /// Count `n` bytes of text kept; over the budget the database is refused.
+    /// One name, path or caption that many rows point at is kept once per row.
+    pub fn keep(&self, n: usize) -> Result<()> {
+        self.budget.keep(n).map_err(|message| AppleError::Db {
+            path: self.ctx.path.to_owned(),
+            message,
+        })
+    }
+
     pub fn has(&self, table: &str) -> bool {
         self.tables.contains(table)
     }

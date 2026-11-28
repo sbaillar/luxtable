@@ -372,6 +372,60 @@ fn h2_own_torn_file_is_quarantined_and_recopied() {
     assert!(r.is_complete() && r.quarantined.is_empty() && r.bytes_copied == 0);
 }
 
+/// The journal is a plain file in the destination: a `Done` entry says what an
+/// earlier run copied, not what the card holds. A file counts as imported only
+/// when the copy in place matches the card as it reads now.
+#[test]
+fn a_done_entry_is_checked_against_the_card_not_the_journal() {
+    let t = tempfile::tempdir().unwrap();
+    let (card, dest) = (t.path().join("card"), t.path().join("dest"));
+    make_card(&card, 1, 30_000);
+    let plan = plan_for(&card, &dest);
+    // Other bytes at both names, and a journal whose hashes are theirs.
+    let files: Vec<&PlannedFile> = plan.items.iter().flat_map(|i| &i.files).collect();
+    let mut entries = Vec::new();
+    for f in &files {
+        let at = dest.join(&f.rel);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, vec![0x5A; f.src.size as usize]).unwrap();
+        entries.push(JournalEntry {
+            key: f.key.clone(),
+            dest_rel: f.rel.clone(),
+            state: EntryState::Done {
+                hash: full_hash(&at).unwrap().to_hex(),
+                partial: partial_hash(&at).unwrap().to_hex(),
+                backup_ok: true,
+            },
+        });
+    }
+    let journal = Journal {
+        backup_dest: None,
+        version: lt_import::journal::JOURNAL_VERSION,
+        entries,
+    };
+    journal
+        .save(&journal_path(&plan.dest, &plan.journal_id))
+        .unwrap();
+
+    let sink = Session::default();
+    let hooks = || RunHooks {
+        sink: Some(&sink),
+        faults: None,
+    };
+    let r = run_with(&plan, hooks(), &no_progress, &AtomicBool::new(false)).unwrap();
+    assert!(!r.is_complete() && r.copied.is_empty(), "{r:?}");
+    assert_eq!(r.failed.len(), files.len());
+    assert!(r.failed.iter().all(|f| f.reason.contains("changed since")));
+    assert!(sink.delivered.lock().unwrap().is_empty());
+    // Nothing was thrown away, and the next run brings the card's bytes in.
+    assert_eq!(r.quarantined, [] as [PathBuf; 0]);
+    let r = run_with(&plan, hooks(), &no_progress, &AtomicBool::new(false)).unwrap();
+    assert!(r.is_complete(), "{r:?}");
+    assert_eq!(r.quarantined.len(), files.len());
+    assert_all_imported(&plan, &dest);
+    assert_eq!(sink.delivered.lock().unwrap().len(), files.len());
+}
+
 /// A file that appears at a planned name and is not ours is never touched.
 #[test]
 fn strangers_file_at_a_planned_name_is_never_overwritten() {

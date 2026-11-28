@@ -110,7 +110,9 @@ struct C1SettingsImportTests {
         #expect(web.subfolder == "Web" && !web.includeMetadata && web.stripGPS)
         let a3 = try #require(recipes.first { $0.name == "TIFF - A3 Print (300 dpi)" })
         #expect(!a3.enabled && a3.format == .tiff16 && a3.sizeValue == 4961)
-        #expect(a3.outputProfile?.path == adobe.path && a3.destination?.path == "/tmp/Luxtable Fixture Exports")
+        // The recipe's own output folder is noted, never carried over (the file can be someone else's).
+        #expect(a3.outputProfile?.path == adobe.path && a3.destination == nil)
+        #expect(scan.items.contains { $0.notes.contains { $0.dropped && $0.text.contains("/tmp/Luxtable Fixture Exports") } })
         let psd = try #require(recipes.first { $0.name == "PSD - Logo" })
         #expect(psd.space == .displayP3 && psd.sharpen == 0, "output sharpening is never guessed")
         #expect(psd.watermark?.text == "© Luxtable" && psd.watermark?.anchor == .bottomRight)

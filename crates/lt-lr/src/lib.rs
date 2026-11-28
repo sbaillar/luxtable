@@ -29,7 +29,7 @@ pub use import::{
     import, import_observed,
 };
 pub use journal::{JOURNAL_FILE, RevertReport, can_revert, can_revert_as, revert, revert_as};
-pub use limits::check_depth;
+pub use limits::{TextBudget, check_depth};
 pub use lua::parse_lua_table;
 pub use map::{MapContext, Mapped, map_develop};
 pub use model::{

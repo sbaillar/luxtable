@@ -457,18 +457,27 @@ impl Session {
         // A session's own folders are real folders. One replaced by a link
         // (in a folder that came from someone else) would send imports,
         // exports, sidecars and the Trash wherever it points.
-        for sub in [
-            "Capture",
-            "Selects",
-            "Output",
-            "Trash",
-            SETTINGS_DIR,
-            CACHE_DIR,
-        ] {
-            ensure_no_symlinks(dir, sub)?;
-        }
+        let no_links = || {
+            [
+                "Capture",
+                "Selects",
+                "Output",
+                "Trash",
+                SETTINGS_DIR,
+                CACHE_DIR,
+                crate::journal::JOURNAL_DIR,
+                DELETED_DIR,
+            ]
+            .into_iter()
+            .try_for_each(|sub| ensure_no_symlinks(dir, sub))
+        };
+        no_links()?;
         // Before anything is opened or created: a session from before the rename moves to `.lt`.
         let legacy = crate::legacy::migrate(dir)?;
+        if legacy.is_some() {
+            // What was `.ds` is `.lt` now, and is held to the same rule.
+            no_links()?;
+        }
         let settings = read_or_recover_settings(dir)?;
         ensure_no_symlinks(dir, &format!("{}.{DB_EXT}", settings.name))?;
         for sub in ["Capture", "Selects", "Output", "Trash", CACHE_DIR] {

@@ -116,7 +116,7 @@ fn read_within(
         AppleError::Db { path, message } => AppleError::NotALibrary { path, message },
         e => e,
     })?;
-    let db = Db { ctx, conn, tables };
+    let db = Db::new(ctx, conn, tables, &copy);
     if !db.has("RKVersion") || !db.has("RKMaster") {
         if db.has("ZRKVERSION") {
             return Err(AppleError::Unsupported {
@@ -201,7 +201,7 @@ impl Reader<'_> {
         let masters = self.masters()?;
         let versions = self.versions()?;
         let folders = self.folders()?;
-        let mut photos = self.photos(&masters, &versions);
+        let mut photos = self.photos(&masters, &versions)?;
         let index: HashMap<i64, usize> = self
             .sides
             .iter()
@@ -210,7 +210,7 @@ impl Reader<'_> {
             .collect();
         self.keywords(&mut photos, &index)?;
         self.adjustments(&mut photos)?;
-        let mut collections = projects(&folders, &photos, &self.sides);
+        let mut collections = projects(self.db, &folders, &photos, &self.sides)?;
         collections.extend(self.albums(&folders, &photos, &index)?);
         self.missing_volumes(&masters);
         let written_by = match self.format {
@@ -292,6 +292,7 @@ impl Reader<'_> {
                     }
                 }
             };
+            self.db.keep(m.path.as_os_str().len())?;
             out.insert(uuid, m);
             Ok(())
         })?;
@@ -411,7 +412,11 @@ impl Reader<'_> {
     }
 
     /// The photos, with their [`Side`]s in `self.sides`.
-    fn photos(&mut self, masters: &HashMap<String, Master>, versions: &[Version]) -> Vec<LrPhoto> {
+    fn photos(
+        &mut self,
+        masters: &HashMap<String, Master>,
+        versions: &[Version],
+    ) -> Result<Vec<LrPhoto>> {
         let mut by_master: BTreeMap<&str, Vec<&Version>> = BTreeMap::new();
         let mut orphans = 0usize;
         for v in versions {
@@ -437,14 +442,22 @@ impl Reader<'_> {
             let first = vs[0].uuid.clone();
             for (order, v) in vs.into_iter().enumerate() {
                 let master = (order > 0).then(|| first.clone());
-                photos.push(photo(m, v, order, master, self.format == Format::IPhoto));
+                let p = photo(m, v, order, master, self.format == Format::IPhoto);
+                // Its original's path and folder, and the first version's id,
+                // are copies: one original can have any number of versions.
+                self.db.keep(
+                    p.path.as_os_str().len()
+                        + p.folder.as_ref().map_or(0, |f| f.as_os_str().len())
+                        + p.master.as_ref().map_or(0, String::len),
+                )?;
+                photos.push(p);
                 self.sides.push(Side {
                     model_id: v.model_id,
                     project: v.project.clone(),
                 });
             }
         }
-        photos
+        Ok(photos)
     }
 
     fn keywords(&mut self, photos: &mut [LrPhoto], index: &HashMap<i64, usize>) -> Result<()> {
@@ -479,6 +492,7 @@ impl Reader<'_> {
                 if k.len() >= MAX_KEYWORDS {
                     capped += 1;
                 } else if !k.contains(name) {
+                    self.db.keep(name.len())?;
                     k.push(name.clone());
                 }
                 Ok(())
@@ -634,12 +648,14 @@ impl Reader<'_> {
                 // Built in (the library, the trash, "Flagged"…).
                 _ => return Ok(()),
             };
+            let parents = text_at(r, 4)
+                .map(|f| ancestry(folders, &f, true))
+                .unwrap_or_default();
+            self.db.keep(parents.iter().map(String::len).sum())?;
             albums.push(LrCollection {
                 id,
                 name: text_at(r, 1).unwrap_or_default(),
-                parents: text_at(r, 4)
-                    .map(|f| ancestry(folders, &f, true))
-                    .unwrap_or_default(),
+                parents,
                 smart,
                 members: Vec::new(),
                 unsupported,
@@ -667,6 +683,7 @@ impl Reader<'_> {
                 int_at(r, 1).and_then(|v| index.get(&v)),
             ) && seen.insert((a, p))
             {
+                self.db.keep(photos[p].key.len())?;
                 albums[a].members.push(photos[p].key.clone());
             }
             Ok(())
@@ -722,33 +739,38 @@ fn ancestry(folders: &HashMap<String, Folder>, uuid: &str, inclusive: bool) -> V
 /// Projects (Aperture) and events (iPhoto): `RKFolder` rows of type 2, with the
 /// versions whose `projectUuid` names them. Their ids are negative, apart from albums'.
 fn projects(
+    db: &Db,
     folders: &HashMap<String, Folder>,
     photos: &[LrPhoto],
     sides: &[Side],
-) -> Vec<LrCollection> {
+) -> Result<Vec<LrCollection>> {
     let mut members: HashMap<&str, Vec<String>> = HashMap::new();
     for (p, side) in photos.iter().zip(sides) {
         if let Some(proj) = side.project.as_deref() {
             members.entry(proj).or_default().push(p.key.clone());
         }
     }
-    let mut out: Vec<LrCollection> = folders
-        .iter()
-        .filter(|(_, f)| f.kind == Some(2) && !f.magic && !f.trashed)
-        .filter_map(|(uuid, f)| {
-            let m = members.remove(uuid.as_str())?;
-            Some(LrCollection {
-                id: -f.model_id,
-                name: f.name.trim().to_owned(),
-                parents: ancestry(folders, uuid, false),
-                smart: false,
-                members: m,
-                unsupported: None,
-            })
-        })
-        .collect();
+    let mut out = Vec::new();
+    for (uuid, f) in folders {
+        if f.kind != Some(2) || f.magic || f.trashed {
+            continue;
+        }
+        let Some(m) = members.remove(uuid.as_str()) else {
+            continue;
+        };
+        let parents = ancestry(folders, uuid, false);
+        db.keep(parents.iter().map(String::len).sum())?;
+        out.push(LrCollection {
+            id: -f.model_id,
+            name: f.name.trim().to_owned(),
+            parents,
+            smart: false,
+            members: m,
+            unsupported: None,
+        });
+    }
     out.sort_by_key(|c| -c.id);
-    out
+    Ok(out)
 }
 
 /// `iphoto`: the library is iPhoto's, where Hidden is the user hiding a photo (a reject).
@@ -833,7 +855,7 @@ fn read_captions(
         deadline,
     };
     let (conn, tables) = open(&copy, &ctx)?;
-    let db = Db { ctx, conn, tables };
+    let db = Db::new(ctx, conn, tables, &copy);
     let mut out = HashMap::new();
     if !db.has_columns("RKIptcProperty", &["versionId", "propertyKey", "stringId"])?
         || !db.has_columns("RKUniqueString", &["modelId", "stringProperty"])?
@@ -847,6 +869,8 @@ fn read_captions(
              WHERE i.propertyKey = 'Caption/Abstract'",
             |r| {
                 if let (Some(v), Some(s)) = (int_at(r, 0), text_at(r, 1)) {
+                    // One string can be the caption of every version.
+                    db.keep(s.len())?;
                     out.insert(v, s.trim().to_owned());
                 }
                 Ok(())

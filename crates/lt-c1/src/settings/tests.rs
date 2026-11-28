@@ -114,9 +114,13 @@ fn reads_every_category_without_writing() {
         a3.space,
         RecipeOutputSpace::Profile("Adobe RGB (1998)".into())
     );
-    assert_eq!(
-        a3.destination.as_deref(),
-        Some("/tmp/Luxtable Fixture Exports")
+    assert_eq!(a3.destination, None, "its output folder is only noted");
+    assert!(
+        a3.notes
+            .iter()
+            .any(|n| n.dropped && n.text.contains("/tmp/Luxtable Fixture Exports")),
+        "{:?}",
+        a3.notes
     );
     let psd = &s.recipes[2];
     assert_eq!(psd.space, RecipeOutputSpace::DisplayP3);

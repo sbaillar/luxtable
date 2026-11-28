@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use lt_core::{GeoPoint, PickState, Rating};
-use lt_lr::{Develop, LrCollection, LrLibrary, LrPhoto, Setting, SourceKind};
+use lt_lr::{Develop, LrCollection, LrLibrary, LrPhoto, Setting, SourceKind, TextBudget};
 use plist::{Dictionary, Value};
 
 use crate::detect::library_id;
@@ -115,6 +115,8 @@ pub(crate) fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Result<LrLibrary> 
         return Err(xml_err(format!("too large to read ({len} bytes)")));
     }
     let bytes = fs::read(&path).at(&path)?;
+    // A keyword or folder name is kept once per photo or album that names it.
+    let budget = TextBudget::for_source(len);
     if cancel() {
         return Err(AppleError::Cancelled);
     }
@@ -143,7 +145,7 @@ pub(crate) fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Result<LrLibrary> 
         .and_then(Value::as_dictionary)
         .map(|d| {
             d.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_string()?.trim().to_owned())))
+                .filter_map(|(k, v)| Some((k.clone(), cap_text(v.as_string()?.trim().to_owned()))))
                 .collect()
         })
         .unwrap_or_default();
@@ -158,6 +160,7 @@ pub(crate) fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Result<LrLibrary> 
         archive,
         words: &words,
         flagged: &flagged,
+        budget: &budget,
     };
     let mut warnings = Vec::new();
     let mut photos = Vec::with_capacity(images.len());
@@ -171,7 +174,8 @@ pub(crate) fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Result<LrLibrary> 
                 edited += usize::from(p.develop.is_some());
                 photos.push(p);
             }
-            Some(Some(Err(Outside))) => outside += 1,
+            Some(Some(Err(Skip::Outside))) => outside += 1,
+            Some(Some(Err(Skip::TooMuch(why)))) => return Err(xml_err(why)),
             _ => {}
         }
     }
@@ -188,7 +192,7 @@ pub(crate) fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Result<LrLibrary> 
             if edited == 1 { " was" } else { "s were" }
         ));
     }
-    let collections = collections(top, &albums, &photos);
+    let collections = collections(top, &albums, &photos, &budget).map_err(xml_err)?;
     Ok(LrLibrary {
         kind: SourceKind::Catalog,
         origin: root.to_owned(),
@@ -203,8 +207,13 @@ pub(crate) fn read(root: &Path, cancel: &dyn Fn() -> bool) -> Result<LrLibrary> 
     })
 }
 
-/// A photo path that would leave the library.
-struct Outside;
+/// Why a `Master Image List` entry gives no photo.
+enum Skip {
+    /// Its path would leave the library.
+    Outside,
+    /// The read is over its text budget (the reason).
+    TooMuch(String),
+}
 
 /// What every photo is read against.
 struct Photos<'a> {
@@ -212,16 +221,17 @@ struct Photos<'a> {
     archive: Option<&'a str>,
     words: &'a HashMap<String, String>,
     flagged: &'a HashSet<String>,
+    budget: &'a TextBudget,
 }
 
 impl Photos<'_> {
     /// One `Master Image List` entry; `None` when it names no file.
-    fn photo(&self, id: &str, d: &Dictionary) -> Option<Result<LrPhoto, Outside>> {
+    fn photo(&self, id: &str, d: &Dictionary) -> Option<Result<LrPhoto, Skip>> {
         let root = self.root;
         let original = text(d, "OriginalPath").filter(|s| !s.is_empty());
         let recorded = original.clone().or_else(|| text(d, "ImagePath"))?;
         let Some(path) = rebase(&recorded, self.archive, root) else {
-            return Some(Err(Outside));
+            return Some(Err(Skip::Outside));
         };
         // The library's own folder of originals (`Originals`, or `Masters` in 9.x).
         let folder = path
@@ -248,6 +258,9 @@ impl Photos<'_> {
                 && !kw.contains(w)
                 && kw.len() < MAX_KEYWORDS
             {
+                if let Err(why) = self.budget.keep(w.len()) {
+                    return Some(Err(Skip::TooMuch(why)));
+                }
                 kw.push(w.clone());
             }
         }
@@ -282,8 +295,13 @@ impl Photos<'_> {
     }
 }
 
-/// Events (rolls) and albums, with the photos read.
-fn collections(top: &Dictionary, albums: &[&Dictionary], photos: &[LrPhoto]) -> Vec<LrCollection> {
+/// Events (rolls) and albums, with the photos read. `Err`: over the text budget.
+fn collections(
+    top: &Dictionary,
+    albums: &[&Dictionary],
+    photos: &[LrPhoto],
+    budget: &TextBudget,
+) -> Result<Vec<LrCollection>, String> {
     let known: HashSet<&str> = photos.iter().map(|p| p.key.as_str()).collect();
     let members = |d: &Dictionary| -> Vec<String> {
         let mut seen = HashSet::new();
@@ -342,16 +360,18 @@ fn collections(top: &Dictionary, albums: &[&Dictionary], photos: &[LrPhoto]) -> 
                 )),
             ),
         };
+        let parents = parents(&names, int(a, "Parent"));
+        budget.keep(parents.iter().map(String::len).sum())?;
         out.push(LrCollection {
             id,
             name: text(a, "AlbumName").unwrap_or_default(),
-            parents: parents(&names, int(a, "Parent")),
+            parents,
             smart,
             members: members(a),
             unsupported,
         });
     }
-    out
+    Ok(out)
 }
 
 fn list<'a>(top: &'a Dictionary, key: &str) -> Vec<&'a Dictionary> {

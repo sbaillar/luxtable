@@ -214,6 +214,72 @@ fn damaged_files_are_errors() {
     assert!(matches!(read(&root, &later), Err(AppleError::Cancelled)));
 }
 
+/// One keyword or folder name that many entries point at is kept once per
+/// entry: about 72 MB here from a file of a few hundred kB, over the budget.
+/// A keyword is cut like every other text.
+#[test]
+fn text_kept_per_entry_counts_against_the_budget() {
+    let long = "a".repeat(60_000);
+    let xml = |keyword: &str, images: &str, albums: &str| {
+        format!(
+            "<plist version=\"1.0\"><dict>
+             <key>List of Keywords</key><dict><key>1</key><string>{keyword}</string></dict>
+             <key>Master Image List</key><dict>{images}</dict>
+             <key>List of Albums</key><array>{albums}</array></dict></plist>"
+        )
+    };
+    let image = |i: usize| {
+        format!(
+            "<key>{i}</key><dict><key>ImagePath</key><string>Originals/IMG_{i}.JPG</string>\
+             <key>Keywords</key><array><string>1</string></array></dict>"
+        )
+    };
+    let images: String = (0..1200).map(image).collect();
+    let folder = format!(
+        "<dict><key>AlbumId</key><integer>1</integer><key>AlbumName</key><string>{long}</string>\
+         <key>Album Type</key><string>Folder</string></dict>"
+    );
+    let album = |i: usize| {
+        format!(
+            "<dict><key>AlbumId</key><integer>{i}</integer><key>AlbumName</key><string>A</string>\
+             <key>Parent</key><integer>1</integer></dict>"
+        )
+    };
+    let albums = |n: usize| -> String { (2..n + 2).map(album).collect() };
+    for (name, doc) in [
+        ("a keyword", xml(&long, &images, "")),
+        (
+            "a folder's name",
+            xml("k", &image(0), &format!("{folder}{}", albums(1200))),
+        ),
+    ] {
+        let (_d, root) = library(&doc);
+        match read(&root, &|| false) {
+            Err(AppleError::Xml { message, .. }) => {
+                assert!(message.contains("MB of text"), "{name}: {message}");
+            }
+            other => panic!("{name}: {:?}", other.map(|l| l.photos.len())),
+        }
+    }
+    // The same shapes at a real library's sizes read as before.
+    let (_d, root) = library(&xml("Beach", &images, &format!("{folder}{}", albums(50))));
+    let lib = read(&root, &|| false).unwrap();
+    assert_eq!((lib.photos.len(), lib.collections.len()), (1200, 50));
+    assert!(lib.collections.iter().all(|c| c.parents == [long.clone()]));
+    assert!(
+        lib.photos
+            .iter()
+            .all(|p| p.keywords.as_deref() == Some(&["Beach".to_owned()][..]))
+    );
+    // A keyword longer than any text kept is cut.
+    let (_d, root) = library(&xml(&"k".repeat(200_000), &image(0), ""));
+    let lib = read(&root, &|| false).unwrap();
+    assert_eq!(
+        lib.photos[0].keywords.as_ref().unwrap()[0].len(),
+        crate::limits::MAX_TEXT
+    );
+}
+
 #[test]
 fn values_are_read_whatever_their_type() {
     let d: Dictionary = [

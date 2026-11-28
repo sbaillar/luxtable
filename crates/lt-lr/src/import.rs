@@ -651,7 +651,16 @@ impl Run<'_> {
         let is_raw = !std::path::Path::new(rel)
             .extension()
             .is_some_and(|e| NOT_RAW.iter().any(|n| e.eq_ignore_ascii_case(n)));
+        let mut ids: HashSet<&str> = HashSet::new();
         for photo in group {
+            // No catalog has two photos with one id; a file made by hand can.
+            // The first is the photo, the rest are not.
+            if !ids.insert(&photo.key) {
+                self.report.warnings.push(format!(
+                    "{file}: two photos have the same id (the second was not imported)"
+                ));
+                continue;
+            }
             let record = self.state.variants.get(&photo.key).cloned();
             let target = match &record {
                 Some(r) if lt_variants.contains(&VariantId(r.variant)) => {
@@ -679,15 +688,23 @@ impl Run<'_> {
                     },
                 )
             });
-            let (vid, created, cur) = match target {
-                Some(v) => (v, false, current.remove(&v).expect("loaded above")),
-                None if first_read_only => {
+            let (vid, created, cur) = match (target, target.and_then(|v| current.remove(&v))) {
+                (Some(v), Some(cur)) => (v, false, cur),
+                // The record names a variant another id of this photo already
+                // has (a record edited by hand): one variant, one id.
+                (Some(_), None) => {
+                    self.report.warnings.push(format!(
+                        "{file}: two photos are recorded as the same one (the second was not imported)"
+                    ));
+                    continue;
+                }
+                (None, _) if first_read_only => {
                     self.count(&file, photo, mapped.as_ref());
                     self.report.read_only += 1;
                     continue;
                 }
                 // Created when the import is applied (a placeholder id until then).
-                None => {
+                (None, _) => {
                     self.pending_new -= 1;
                     (VariantId(self.pending_new), true, Current::fresh())
                 }

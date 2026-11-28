@@ -80,12 +80,7 @@ pub fn parse_xmp(text: &str) -> Result<XmpData, String> {
     .map_err(|e| format!("Invalid XMP: {e}"))?;
     let mut out = XmpData::default();
     let mut hierarchical: Option<Vec<String>> = None;
-    let descriptions = doc.descendants().filter(|n| {
-        n.is_element()
-            && n.tag_name().name() == "Description"
-            && n.tag_name().namespace() == Some(NS_RDF)
-    });
-    for d in descriptions {
+    for d in packet_descriptions(&doc) {
         for (ns, name, value) in props(d) {
             match (ns.as_str(), name.as_str()) {
                 (NS_CRS, "Name") => out.preset_name = value.text().map(str::to_owned),
@@ -136,6 +131,26 @@ pub fn parse_xmp(text: &str) -> Result<XmpData, String> {
         });
     }
     Ok(out)
+}
+
+/// The packet's own `rdf:Description`s, in document order. One nested in a
+/// property is that property's value ([`to_setting`] reads it there), so the
+/// walk stops at each one it finds: read as the packet's own too, a look's
+/// settings replaced the photo's, and a packet nested in itself was copied
+/// once per level (gigabytes from a few megabytes).
+fn packet_descriptions<'a, 'input>(doc: &'a Document<'input>) -> Vec<Node<'a, 'input>> {
+    let mut found = Vec::new();
+    let mut stack = vec![doc.root()];
+    while let Some(n) = stack.pop() {
+        if is_rdf(n, "Description") {
+            found.push(n);
+            continue;
+        }
+        let from = stack.len();
+        stack.extend(n.children().filter(Node::is_element));
+        stack[from..].reverse();
+    }
+    found
 }
 
 /// A colour label's name as a Luxtable colour (Bridge's default set, Select, Second,
@@ -405,6 +420,61 @@ pub(crate) mod tests {
             parse_xmp("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap(),
             XmpData::default()
         );
+    }
+
+    fn nodes(s: &Setting) -> usize {
+        1 + match s {
+            Setting::List(l) => l.iter().map(nodes).sum(),
+            Setting::Table(t) => t.values().map(nodes).sum(),
+            _ => 0,
+        }
+    }
+
+    /// An `rdf:Description` nested in a property is that property's value, not
+    /// more properties of the photo: a look's own settings and name stay in the
+    /// look, and a packet nested many times is read once, not once per level.
+    #[test]
+    fn nested_descriptions_are_values_not_more_properties() {
+        const NS: &str = r#"xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/""#;
+        let x = parse_xmp(&format!(
+            r#"<x:xmpmeta {NS}><rdf:RDF><rdf:Description crs:Exposure2012="+0.50" xmp:Rating="3">
+                 <crs:Look><rdf:Description crs:Name="Adobe Color" crs:Exposure2012="-4">
+                   <crs:Parameters><rdf:Description crs:Contrast2012="+90" xmp:Rating="1"/></crs:Parameters>
+                 </rdf:Description></crs:Look>
+               </rdf:Description><rdf:Description crs:Shadows2012="+5"/></rdf:RDF></x:xmpmeta>"#
+        ))
+        .unwrap();
+        assert_eq!(x.develop["Exposure2012"].num(), Some(0.5));
+        assert_eq!(
+            x.develop["Shadows2012"].num(),
+            Some(5.0),
+            "a second packet-level one"
+        );
+        assert!(!x.develop.contains_key("Contrast2012"));
+        assert_eq!((x.rating, x.preset_name), (Some(3), None));
+        let look = x.develop["Look"].table().unwrap()["Description"]
+            .table()
+            .unwrap();
+        assert_eq!(look["Name"].text(), Some("Adobe Color"));
+
+        // 80 levels around a list of 1000: about 80 000 values when every
+        // level was read as the packet's own, each holding all those below.
+        let (open, close): (String, String) = (0..80)
+            .map(|i| {
+                (
+                    format!("<rdf:RDF><rdf:Description><crs:a{i}>"),
+                    format!("</crs:a{}></rdf:Description></rdf:RDF>", 79 - i),
+                )
+            })
+            .unzip();
+        let list = format!(
+            "<rdf:RDF><rdf:Description><crs:l><rdf:Seq>{}</rdf:Seq></crs:l></rdf:Description></rdf:RDF>",
+            "<rdf:li/>".repeat(1000)
+        );
+        let x = parse_xmp(&format!("<x:xmpmeta {NS}>{open}{list}{close}</x:xmpmeta>")).unwrap();
+        assert_eq!(x.develop.keys().collect::<Vec<_>>(), ["a0"]);
+        let total: usize = x.develop.values().map(nodes).sum();
+        assert!(total < 2000, "{total}");
     }
 
     #[test]

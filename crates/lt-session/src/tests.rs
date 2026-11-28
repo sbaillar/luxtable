@@ -2791,3 +2791,31 @@ fn a_session_whose_own_folders_are_links_does_not_open() {
         Err(SessionError::InvalidPath { .. })
     ));
 }
+
+#[test]
+fn a_linked_journal_settings_or_set_aside_folder_does_not_open() {
+    for sub in [".lt/settings", ".lt/journal", "Trash/.lt/deleted"] {
+        let f = fx();
+        let root = f.root.clone();
+        drop(f.s);
+        // Somewhere else, with a file of the user's that is no journal.
+        let elsewhere = root.parent().unwrap().join("project");
+        let at = root.join(sub);
+        if at.is_dir() {
+            fs::rename(&at, &elsewhere).unwrap();
+        } else {
+            fs::create_dir_all(&elsewhere).unwrap();
+        }
+        let theirs = elsewhere.join("package.json");
+        fs::write(&theirs, b"{not a journal").unwrap();
+        link(&elsewhere, &at);
+        assert!(
+            matches!(
+                Session::open(&root),
+                Err(SessionError::InvalidPath { reason, .. }) if reason.contains("symbolic links")
+            ),
+            "{sub}"
+        );
+        assert_eq!(fs::read(&theirs).unwrap(), b"{not a journal", "{sub}");
+    }
+}

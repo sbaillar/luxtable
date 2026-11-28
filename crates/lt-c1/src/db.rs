@@ -116,7 +116,8 @@ struct Limits {
     time: Duration,
     /// Rows of any one query (a real session has a few per variant).
     rows: usize,
-    /// Text and blob bytes over the whole read.
+    /// Text and blob bytes over the whole read: the cells, and every copy
+    /// kept of one (`Reader::keep`).
     bytes: usize,
 }
 
@@ -254,7 +255,7 @@ const STRUCTURAL: [&str; 7] = [
 struct Reader<'a> {
     conn: &'a Connection,
     limits: Limits,
-    /// Text and blob bytes seen so far.
+    /// Text and blob bytes read and kept so far.
     bytes: Cell<usize>,
 }
 
@@ -278,20 +279,30 @@ impl Reader<'_> {
                     self.limits.rows
                 )));
             }
-            let mut bytes = self.bytes.get();
+            let mut bytes = 0;
             for i in 0..columns {
                 if let ValueRef::Text(b) | ValueRef::Blob(b) = r.get_ref(i)? {
                     bytes += b.len();
                 }
             }
-            self.bytes.set(bytes);
-            if bytes > self.limits.bytes {
-                return Err(Stop::Refused(format!(
-                    "more than {} bytes of text: not read",
-                    self.limits.bytes
-                )));
-            }
+            self.keep(bytes)?;
             f(r)?;
+        }
+        Ok(())
+    }
+
+    /// Count `n` more bytes against the byte limit. Cells are counted as they
+    /// are read, and so is every copy kept of one: a layer, folder or name
+    /// that many rows point at is kept once per row, which no count of the
+    /// cells alone would bound.
+    fn keep(&self, n: usize) -> ReadResult<()> {
+        let bytes = self.bytes.get().saturating_add(n);
+        self.bytes.set(bytes);
+        if bytes > self.limits.bytes {
+            return Err(Stop::Refused(format!(
+                "more than {} bytes of text: not read",
+                self.limits.bytes
+            )));
         }
         Ok(())
     }
@@ -393,13 +404,17 @@ impl Reader<'_> {
         let locations = self.read_locations()?;
         let layers = self.keyed_rows("ZVARIANTLAYER", "Z_PK", &STRUCTURAL)?;
         let metadata = self.keyed_rows("ZVARIANTMETADATA", "ZLAYER", &STRUCTURAL)?;
-        let layer = |pk: Option<i64>| -> Keys {
-            let Some(pk) = pk else { return Keys::new() };
+        let layer = |pk: Option<i64>| -> ReadResult<Keys> {
+            let Some(pk) = pk else {
+                return Ok(Keys::new());
+            };
+            let size = |k: &Keys| k.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>();
+            self.keep(layers.get(&pk).map_or(0, size) + metadata.get(&pk).map_or(0, size))?;
             let mut k = layers.get(&pk).cloned().unwrap_or_default();
             if let Some(m) = metadata.get(&pk) {
                 k.extend(m.iter().map(|(a, b)| (a.clone(), b.clone())));
             }
-            k
+            Ok(k)
         };
 
         let mut variants_of: HashMap<i64, Vec<(i64, DbVariant)>> = HashMap::new();
@@ -416,8 +431,8 @@ impl Reader<'_> {
                 };
                 variant_uuid.insert(pk, uuid.clone());
                 let settings = Settings {
-                    dl: layer(r.get(3)?),
-                    al: layer(r.get(4)?),
+                    dl: layer(r.get(3)?)?,
+                    al: layer(r.get(4)?)?,
                 };
                 order += 1;
                 variants_of
@@ -441,6 +456,11 @@ impl Reader<'_> {
                     .get::<_, Option<i64>>(3)?
                     .and_then(|l| locations.get(&l).cloned())
                     .unwrap_or(DbLocation::Unknown);
+                self.keep(match &location {
+                    DbLocation::Relative(dir) => dir.len(),
+                    DbLocation::Absolute(dir) => dir.as_os_str().len(),
+                    DbLocation::Unknown => 0,
+                })?;
                 let image = DbImage {
                     uuid: r.get::<_, Option<String>>(1)?.filter(|s| !s.is_empty()),
                     file_name,
@@ -528,6 +548,7 @@ impl Reader<'_> {
                 } else {
                     None
                 };
+                self.keep(rel.len() + variant.as_ref().map_or(0, String::len))?;
                 members
                     .entry(coll)
                     .or_default()
@@ -555,6 +576,7 @@ impl Reader<'_> {
                 };
                 // The session's root project (no parent of its own) is not a level.
                 if pr.parent.is_some() && !pr.name.is_empty() {
+                    self.keep(pr.name.len())?;
                     parents.insert(0, pr.name.clone());
                 }
                 p = pr.parent;
@@ -813,6 +835,60 @@ mod tests {
         .unwrap_err();
         assert!(e.to_string().contains("took too long"), "{e}");
         assert!(matches!(e, C1Error::Db { .. }));
+    }
+
+    /// One row that many others point at is kept once per pointer: those
+    /// copies count against the same budget as the cells read.
+    #[test]
+    fn copies_of_one_row_count_against_the_byte_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            bytes: 1 << 20,
+            ..LIMITS
+        };
+        let many = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 400)";
+        for (name, sql) in [
+            // One 10 kB layer, the default and adjustment layer of 400 variants.
+            (
+                "Layer",
+                format!(
+                    "UPDATE ZVARIANTLAYER SET ZCROP = printf('%.*c', 10000, 'a') WHERE Z_PK = 302;
+                     {many} INSERT INTO ZVARIANT (Z_PK, ZINDEX, ZVARIANTUUID, ZADJUSTMENTLAYER, ZDEFAULTLAYER, ZIMAGE)
+                       SELECT 9000 + x, x, 'V' || x, 302, 302, 101 FROM n;"
+                ),
+            ),
+            // One 10 kB folder, the location of 400 images.
+            (
+                "Location",
+                format!(
+                    "UPDATE ZPATHLOCATION SET ZRELATIVEPATH = printf('%.*c', 10000, 'a') WHERE Z_PK = 1;
+                     {many} INSERT INTO ZIMAGE (Z_PK, ZIMAGEUUID, ZIMAGELOCATION, ZIMAGEFILENAME)
+                       SELECT 9000 + x, 'I' || x, 1, 'f' || x || '.ARW' FROM n;"
+                ),
+            ),
+            // One image with a 10 kB name, in 400 albums.
+            (
+                "Member",
+                format!(
+                    "UPDATE ZIMAGE SET ZIMAGEFILENAME = printf('%.*c', 10000, 'a') || '.ARW' WHERE Z_PK = 101;
+                     {many} INSERT INTO ZCOLLECTION (Z_ENT, Z_PK, ZNAME, ZPARENT) SELECT 2, 9000 + x, 'A' || x, 1 FROM n;
+                     {many} INSERT INTO ZIMAGEINCOLLECTION SELECT 47, 9000 + x, 9000 + x, 101 FROM n;"
+                ),
+            ),
+            // A 10 kB folder name around 400 albums.
+            (
+                "Parent",
+                format!(
+                    "INSERT INTO ZCOLLECTION (Z_ENT, Z_PK, ZNAME, ZPARENT) VALUES (1, 8999, printf('%.*c', 10000, 'a'), 1);
+                     {many} INSERT INTO ZCOLLECTION (Z_ENT, Z_PK, ZNAME, ZPARENT) SELECT 2, 9000 + x, 'A' || x, 8999 FROM n;"
+                ),
+            ),
+        ] {
+            let db = db_with(dir.path(), &format!("{name}.cosessiondb"), &sql);
+            let e = read_db_with(&db, dir.path(), &never(), limits).unwrap_err();
+            assert!(e.to_string().contains("bytes of text"), "{name}: {e}");
+            assert!(read_db_with(&db, dir.path(), &never(), LIMITS).is_ok(), "{name}");
+        }
     }
 
     #[test]

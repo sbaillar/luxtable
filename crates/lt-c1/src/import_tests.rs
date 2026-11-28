@@ -550,6 +550,59 @@ fn album_members_removed_by_the_user_are_added_back_only_when_c1_lists_them() {
     assert!(e.session().album_variants(fav).unwrap().contains(&b));
 }
 
+/// A session whose database gives two variants of one photo the same id (no
+/// real one does) imports without a panic, the first run and every later one.
+#[test]
+fn two_variants_with_one_id_do_not_panic() {
+    let e = env();
+    rusqlite::Connection::open(e.folder.join("Shoot.cosessiondb"))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO ZVARIANT VALUES (15, 290, 128, 'VAR-B1', 322, 323, 321, 102, 1, NULL);",
+        )
+        .unwrap();
+    let dup = |r: &ImportReport| r.warnings.iter().filter(|w| w.contains("same id")).count();
+    let first = e.run(REAL);
+    let s = e.session();
+    assert!(s.variant(variant(&s, "b.ARW", 0)).is_ok());
+    drop(s);
+    for r in [first, e.run(DRY), e.run(REAL), e.run(OVERWRITE)] {
+        assert_eq!(dup(&r), 1, "{:?}", r.warnings);
+    }
+    let s = e.session();
+    let img = s
+        .image(s.variant(variant(&s, "b.ARW", 0)).unwrap().image)
+        .unwrap();
+    assert_eq!(
+        s.variants(img.id).unwrap().len(),
+        1,
+        "no second variant made"
+    );
+}
+
+/// The record of the last import is a file in the store: one that names the
+/// same Luxtable variant for two Capture One variants is not followed twice.
+#[test]
+fn a_record_naming_one_variant_twice_does_not_panic() {
+    let e = env();
+    e.run(REAL);
+    let p = state::path(&e.store);
+    let mut st: serde_json::Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    let first = st["variants"]["VAR-A1"]["variant"].clone();
+    st["variants"]["VAR-A2"]["variant"] = first;
+    fs::write(&p, serde_json::to_vec(&st).unwrap()).unwrap();
+    for opts in [DRY, REAL, REAL] {
+        let r = e.run(opts);
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("recorded as the same one")),
+            "{:?}",
+            r.warnings
+        );
+    }
+}
+
 #[test]
 fn an_unreadable_state_starts_over_safely() {
     let e = env();

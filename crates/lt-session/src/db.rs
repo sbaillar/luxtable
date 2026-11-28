@@ -274,20 +274,26 @@ pub enum Recovery {
     SchemaChanged { found: i64 },
 }
 
+/// For every connection to an index file, the legacy migration's included.
+/// The index never has triggers or views of its own. One that came with a
+/// folder from someone else must not run inside our statements
+/// (`trusted_schema=OFF` alone leaves triggers on), nor be written to
+/// through `writable_schema`.
+pub(crate) fn distrust_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    Ok(())
+}
+
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(Duration::from_secs(5))?;
     let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
     conn.execute_batch(
-        "PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;
-         PRAGMA trusted_schema=OFF;",
+        "PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;",
     )?;
-    // The index never has triggers or views of its own. One that came with a
-    // folder from someone else must not run inside our statements
-    // (`trusted_schema=OFF` alone leaves triggers on), nor be written to
-    // through `writable_schema`.
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    distrust_schema(conn)?;
     // SQLite's own `lower()` folds ASCII only; the keyword filter needs Unicode.
     conn.create_scalar_function(
         LOWER_FN,

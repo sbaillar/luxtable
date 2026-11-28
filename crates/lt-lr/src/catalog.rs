@@ -26,7 +26,7 @@ use rusqlite::{Connection, OpenFlags, Row};
 use crate::error::{IoAt, LrError, Result};
 use crate::limits::{
     MAX_CATALOG_BYTES, MAX_DEVELOP_TOTAL, MAX_KEYWORDS, MAX_LUA_BYTES, MAX_PHOTOS, MAX_XMP_BYTES,
-    cap_text,
+    TextBudget, cap_text,
 };
 use crate::lua::parse_lua_table;
 use crate::model::{Develop, LrCollection, LrLibrary, LrPhoto, Setting, SourceKind};
@@ -88,6 +88,7 @@ fn read_catalog_within(
         conn: &conn,
         tables: HashSet::new(),
         warnings: Vec::new(),
+        budget: TextBudget::for_source(len),
     };
     let handle = conn.get_interrupt_handle();
     let finished = AtomicBool::new(false);
@@ -260,6 +261,8 @@ struct Reader<'a> {
     conn: &'a Connection,
     tables: HashSet<String>,
     warnings: Vec<String>,
+    /// The text kept in the library being built (see [`TextBudget`]).
+    budget: TextBudget,
 }
 
 type Cols = HashSet<String>;
@@ -281,6 +284,14 @@ enum Kind {
 impl Reader<'_> {
     fn e(&self, e: &rusqlite::Error) -> LrError {
         self.ctx.err(e)
+    }
+
+    /// Count `n` bytes of text kept; over the budget the catalog is refused.
+    fn keep(&self, n: usize) -> Result<()> {
+        self.budget.keep(n).map_err(|message| LrError::Db {
+            path: self.ctx.path.to_owned(),
+            message,
+        })
     }
 
     fn columns(&self, table: &str) -> Result<Cols> {
@@ -485,6 +496,11 @@ impl Reader<'_> {
             } else {
                 None
             });
+            self.keep(
+                p.key.len()
+                    + p.path.as_os_str().len()
+                    + p.copy_name.as_ref().map_or(0, String::len),
+            )?;
             index.insert(id, photos.len());
             photos.push(p);
         }
@@ -506,6 +522,7 @@ impl Reader<'_> {
             };
             let order = next_order.entry(mi).or_insert(0);
             *order += 1;
+            self.keep(photos[mi].key.len())?;
             photos[i].master = Some(photos[mi].key.clone());
             photos[i].order = *order;
         }
@@ -681,6 +698,7 @@ impl Reader<'_> {
                     } else if list.len() >= MAX_KEYWORDS {
                         capped += 1;
                     } else {
+                        self.keep(name.len())?;
                         list.push(name.clone());
                     }
                 }
@@ -758,11 +776,9 @@ impl Reader<'_> {
                     continue;
                 };
                 for (i, (_, f)) in cols.iter().enumerate() {
-                    set(
-                        &mut photos[pi],
-                        *f,
-                        Some(text_at(r, i + 1).unwrap_or_default()),
-                    );
+                    let v = text_at(r, i + 1).unwrap_or_default();
+                    self.keep(v.len())?;
+                    set(&mut photos[pi], *f, Some(v));
                 }
             }
         }
@@ -815,6 +831,7 @@ impl Reader<'_> {
                         F::Caption => x.caption.clone(),
                         F::Copyright => x.copyright.clone(),
                     };
+                    self.keep(v.as_ref().map_or(0, String::len))?;
                     set(&mut photos[pi], f, v);
                 }
             }
@@ -927,6 +944,7 @@ impl Reader<'_> {
                     break;
                 };
                 if p.kind == Kind::Set {
+                    self.keep(p.name.len())?;
                     parents.push(p.name.clone());
                 }
                 up = p.parent;
@@ -941,9 +959,11 @@ impl Reader<'_> {
                     self.ctx.check()?;
                 }
                 if seen.insert(pi) {
+                    self.keep(photos[pi].key.len())?;
                     keys.push(photos[pi].key.clone());
                 }
             }
+            self.keep(row.name.len())?;
             out.push(LrCollection {
                 id,
                 name: row.name.clone(),
@@ -1436,6 +1456,86 @@ mod tests {
             "{:?}",
             lib.warnings
         );
+    }
+
+    /// One value that many rows point at is kept once per row. Each case
+    /// would keep about 72 MB from a file of a few hundred kB: over the budget.
+    #[test]
+    fn text_kept_per_row_counts_against_the_budget() {
+        let long = "printf('%.*c', 60000, 'a')";
+        let many = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 1200)";
+        let photos = format!(
+            "{many} INSERT INTO AgLibraryFile SELECT 100 + x, 'f' || x, 'I' || x, 'ARW', 1, NULL FROM n;
+             {many} INSERT INTO Adobe_images (id_local, id_global, rootFile) SELECT 100 + x, 'G' || x, 100 + x FROM n;"
+        );
+        for (name, sql) in [
+            (
+                "a root folder",
+                format!("UPDATE AgLibraryRootFolder SET absolutePath = '/' || {long}; {photos}"),
+            ),
+            (
+                "a master's id",
+                format!(
+                    "{photos} UPDATE Adobe_images SET id_global = {long} WHERE id_local = 101;
+                     UPDATE Adobe_images SET masterImage = 101 WHERE id_local > 101;"
+                ),
+            ),
+            (
+                "a keyword",
+                format!(
+                    "{photos} INSERT INTO AgLibraryKeyword VALUES (50, {long}, NULL, 1);
+                     {many} INSERT INTO AgLibraryKeywordImage SELECT 100 + x, 100 + x, 50 FROM n;"
+                ),
+            ),
+            (
+                "a member's id",
+                format!(
+                    "UPDATE Adobe_images SET id_global = {long} WHERE id_local = 10;
+                     {many} INSERT INTO AgLibraryCollection SELECT 100 + x, 'C' || x, NULL, 'com.adobe.ag.library.collection', 0 FROM n;
+                     {many} INSERT INTO AgLibraryCollectionImage SELECT 100 + x, 100 + x, 10, 1.0 FROM n;"
+                ),
+            ),
+            (
+                "a set's name",
+                format!(
+                    "INSERT INTO AgLibraryCollection VALUES (50, {long}, NULL, 'com.adobe.ag.library.group', 0);
+                     {many} INSERT INTO AgLibraryCollection SELECT 100 + x, 'C' || x, 50, 'com.adobe.ag.library.collection', 0 FROM n;"
+                ),
+            ),
+        ] {
+            let (_d, p) = fixture();
+            exec(&p, &sql);
+            match read_catalog(&p, &no) {
+                Err(LrError::Db { message, .. }) => {
+                    assert!(message.contains("MB of text"), "{name}: {message}");
+                }
+                other => panic!("{name}: {:?}", other.map(|l| l.photos.len())),
+            }
+        }
+    }
+
+    /// The same shapes at a real catalog's sizes read as before.
+    #[test]
+    fn a_real_catalogs_shared_values_fit_the_budget() {
+        let (_d, p) = fixture();
+        let many = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 20000)";
+        exec(
+            &p,
+            &format!(
+                "UPDATE AgLibraryRootFolder SET absolutePath = '/Volumes/Photos/' || printf('%.*c', 200, 'a');
+                 {many} INSERT INTO AgLibraryFile SELECT 100 + x, 'f' || x, 'IMG_' || x, 'ARW', 1, NULL FROM n;
+                 {many} INSERT INTO Adobe_images (id_local, id_global, rootFile) SELECT 100 + x, 'G' || x, 100 + x FROM n;
+                 INSERT INTO AgLibraryKeyword VALUES (50, printf('%.*c', 100, 'k'), NULL, 1);
+                 {many} INSERT INTO AgLibraryKeywordImage SELECT 100 + x, 100 + x, 50 FROM n;
+                 INSERT INTO AgLibraryCollection VALUES (50, 'All', NULL, 'com.adobe.ag.library.collection', 0);
+                 {many} INSERT INTO AgLibraryCollectionImage SELECT 100 + x, 50, 100 + x, x FROM n;"
+            ),
+        );
+        let lib = read_catalog(&p, &no).unwrap();
+        assert_eq!(lib.photos.len(), 20_004);
+        assert_eq!(lib.photos[20_003].keywords.as_ref().unwrap().len(), 1);
+        let all = lib.collections.iter().find(|c| c.name == "All").unwrap();
+        assert_eq!(all.members.len(), 20_000);
     }
 
     #[test]
