@@ -163,7 +163,7 @@ Sections appear in the order of first appearance. Third-party UUIDs are derived 
 - **Strips:** pixels are passed in strips of at most 4 MB plus `apron_rows` rows of context above and below (see "Host API"), so memory stays bounded at any image size.
 - **Failure:** a step that fails, traps, runs out of fuel, panics (native or WebAssembly: every call is isolated with `catch_unwind`) or asks for an impossible canvas **fails that file's export**: nothing is written, and the export report names the plug-in and its message. A recipe naming a plug-in that is missing, disabled or not approved **can't start** ("the plug-in step … isn't available"), in the sheet's own check. A contribution that failed three times in a row stops for the rest of the session, so the rest of the batch fails with that message.
 - **Versions:** each recipe step remembers the plug-in version it was set up with; after an update the recipe editor says so ("Set up with Film Border 1.0.0; 1.1.0 is installed"). A stored value the update's params no longer allow is clamped into the new range (or the default is used) with a note in the editor; the recipe keeps exporting.
-- **Cancel:** the export's Cancel reaches a running step: `progress()` returns 1 (polled every 10 ms by the host), and the host checks it between strips.
+- **Cancel:** the export's Cancel reaches a running step: `progress()` returns 1 (polled every 10 ms by the host), and the host itself stops the call between two fuel slices (a few milliseconds of work) and between strips, whether the module asks or not.
 
 ### Native features (`native_feature`, contract 1)
 
@@ -204,7 +204,7 @@ uses = ["Your Immich server (the address and API key you enter)"]   # what it re
 2. **WebAssembly in an interpreter** (`wasmi` 2, loop dispatch) for code that transforms data.
    - Pure Rust, no JIT: runs on iPadOS. A module is compiled once per load from the package's bytes.
    - **Sandbox by construction:** a module may import only the host API below. There is no import for files, the network, the clock, or the host's own state (grants, trust, `state.json`), and a module that imports anything else is refused at load.
-   - **Time:** fuel on every entry: 10 M instructions for `start`, `lt_api`, `lt_alloc` and `lt_output_layout`, and 5 M + 400 per pixel for each strip. Running out stops the call ("took too long").
+   - **Time:** fuel on every entry: 10 M instructions for `start`, `lt_api`, `lt_alloc` and `lt_output_layout`, and 5 M + 400 per pixel for each strip. Running out stops the call ("took too long"). A call gets its fuel in slices of 5 M; between slices the host checks Cancel and the clock, and a call that has run for 30 s is stopped whatever fuel it has left (fuel counts instructions; a module could spend few of them on slow host calls).
    - **Memory:** one linear memory per module (multi-memory is turned off, since the limit is per memory) of at most 64 MB; one table of at most 100 000 elements; one instance per image; and one global budget of 512 MB across all running instances (at most eight at once, whatever the thread count). Modules are at most 16 MB.
    - **Isolation:** every call runs on its own thread with an 8 MB stack, and every trap, panic, bad pointer (buffers are bounds-checked) or bad return value becomes that file's error, naming the plug-in.
    - **Speed:** an interpreter is roughly 10–50× slower than native code: fine for export steps, not for interactive develop filters.

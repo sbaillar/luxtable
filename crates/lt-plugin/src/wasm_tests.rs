@@ -294,8 +294,13 @@ fn memory_is_capped() {
     );
 }
 
+/// One test at a time may hold every slot: two that each wait for the other's would
+/// never finish.
+static ALL_SLOTS: Mutex<()> = Mutex::new(());
+
 #[test]
 fn instances_share_one_memory_budget() {
+    let _one = ALL_SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
     let held: Vec<MemorySlot> = (0..TOTAL_MEMORY / MEMORY_LIMIT)
         .map(|_| MemorySlot::take(&|| false).unwrap())
         .collect();
@@ -314,6 +319,7 @@ fn instances_share_one_memory_budget() {
 
 #[test]
 fn a_cancelled_job_stops_waiting_for_a_slot() {
+    let _one = ALL_SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
     let held: Vec<MemorySlot> = (0..TOTAL_MEMORY / MEMORY_LIMIT)
         .map(|_| MemorySlot::take(&|| false).unwrap())
         .collect();
@@ -772,4 +778,66 @@ fn a_plugin_built_before_the_rename_still_runs() {
         )
         .is_err()
     );
+}
+
+/// A call is stopped by the clock as well as by its fuel, and Cancel reaches a module
+/// that never asks: the host looks at both between fuel slices.
+#[test]
+fn a_call_is_stopped_by_the_clock_and_by_cancel() {
+    let spin = format!("{SIG} (loop $l (br $l)) (i32.const 0))");
+    let mut px = vec![0u8; 1000 * 1000 * 4]; // a budget of hundreds of slices
+    let run = |p: &PostProcessor, px: &mut [u8], cancel: &(dyn Fn() -> bool + Sync)| {
+        p.run(
+            Pixels::Rgba8(px),
+            1000,
+            1000,
+            [0, 0, 1000, 1000],
+            Map::new(),
+            &ctx(),
+            cancel,
+        )
+        .unwrap_err()
+    };
+    let timed = pp(&spin).with_call_time(std::time::Duration::ZERO);
+    let e = run(&timed, &mut px, &|| false);
+    assert!(
+        e.to_string()
+            .contains("Test: ran for more than 0 s and was stopped"),
+        "{e}"
+    );
+    assert!(!timed.is_suspended() && timed.failures.load(Ordering::Relaxed) == 1);
+
+    let t0 = std::time::Instant::now();
+    let cancel = move || t0.elapsed() > std::time::Duration::from_millis(5);
+    let p = pp(&spin);
+    let e = run(&p, &mut px, &cancel);
+    assert!(matches!(e, PluginError::Cancelled), "{e}");
+    assert_eq!(
+        p.failures.load(Ordering::Relaxed),
+        0,
+        "a cancel is no failure"
+    );
+}
+
+/// The fuel budget still holds across slices: a call that needs more than its budget
+/// stops, and one that fits in it finishes however many slices it takes.
+#[test]
+fn a_budget_of_many_slices_is_kept() {
+    // Counts down from the `count` param, 9 fuel per step.
+    let body = format!(
+        "{SIG} (local $n i64)
+          (local.set $n (call $param_i64 (i32.const 16) (i32.const 5)))
+          (block $done (loop $l
+            (br_if $done (i64.eqz (local.get $n)))
+            (local.set $n (i64.sub (local.get $n) (i64.const 1)))
+            (br $l)))
+          (i32.const 0))"
+    );
+    let p = pp(&body);
+    let mut px = vec![0u8; 4]; // one pixel: FUEL_BASE + FUEL_PER_PIXEL, one slice and a bit
+    run8(&p, &mut px, 1, 1, json!({"count": 100_000})).unwrap();
+    let mut big = vec![0u8; 200 * 200 * 4]; // a budget of 21 M: several slices
+    run8(&p, &mut big, 200, 200, json!({"count": 2_000_000})).unwrap();
+    let e = run8(&p, &mut px, 1, 1, json!({"count": 50_000_000})).unwrap_err();
+    assert!(e.to_string().contains("took too long"), "{e}");
 }
