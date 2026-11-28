@@ -182,6 +182,15 @@ fn keygen_and_sign() {
             .unwrap_err()
             .contains("never overwritten")
     );
+    // An executable file isn't signed: the signed package couldn't be installed.
+    let looks = folder.join("looks.json");
+    fs::set_permissions(&looks, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        run(&args(&["sign", s(&folder), "--key", s(&key)]))
+            .unwrap_err()
+            .contains("`looks.json` is marked executable")
+    );
+    fs::set_permissions(&looks, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(
         run(&args(&["sign", s(&folder), "--key", s(&key)]))
             .unwrap()

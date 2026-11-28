@@ -92,9 +92,56 @@ pub struct StyleItem {
     pub curves: BTreeMap<String, Vec<[f64; 2]>>,
     /// Colour-editor advanced ranges and skin tone, as the app encodes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ranges: Option<Value>,
+    pub ranges: Option<Vec<HueRange>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skin: Option<Value>,
+    pub skin: Option<SkinTone>,
+}
+
+/// One colour-editor hue range (the app's `ColorRangeEdit`, lt-core `ColorRange`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HueRange {
+    pub center_hue: f64,
+    pub width: f64,
+    pub smoothness: f64,
+    pub hue_shift: f64,
+    pub saturation: f64,
+    pub lightness: f64,
+}
+
+/// Skin-tone uniformity (the app's `SkinToneEdit`, lt-core `SkinTone`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SkinTone {
+    pub range: HueRange,
+    pub hue_uniformity: f64,
+    pub saturation_uniformity: f64,
+    pub lightness_uniformity: f64,
+}
+
+impl HueRange {
+    /// Each field in the range the colour editor gives it (lt-core's sanitizer).
+    fn check(&self, what: &str) -> Result<(), String> {
+        for (name, v, lo, hi) in [
+            ("centerHue", self.center_hue, -360.0, 360.0),
+            ("width", self.width, 0.0, 360.0),
+            ("smoothness", self.smoothness, 0.0, 1.0),
+            ("hueShift", self.hue_shift, -30.0, 30.0),
+            ("saturation", self.saturation, -100.0, 100.0),
+            ("lightness", self.lightness, -100.0, 100.0),
+        ] {
+            in_range(&format!("{what}: `{name}`"), v, lo, hi)?;
+        }
+        Ok(())
+    }
+}
+
+fn in_range(what: &str, v: f64, lo: f64, hi: f64) -> Result<(), String> {
+    if (lo..=hi).contains(&v) {
+        Ok(())
+    } else {
+        Err(format!("{what} is {v}, outside {lo}–{hi}"))
+    }
 }
 
 /// A voice phrase pack (`phrases@1`): phrase → voice command id, for one language.
@@ -277,6 +324,26 @@ fn style(mut s: StyleItem, plugin_id: &str, builtin: bool) -> Result<StyleItem, 
             return Err(format!(
                 "curve `{ch}`: at most {MAX_CURVE_POINTS} points, each in 0–1"
             ));
+        }
+    }
+    let ranges = s.ranges.as_deref().unwrap_or_default();
+    if ranges.len() > lt_core::limits::MAX_SHAPES {
+        return Err(format!(
+            "`ranges`: at most {} colour ranges",
+            lt_core::limits::MAX_SHAPES
+        ));
+    }
+    for (i, r) in ranges.iter().enumerate() {
+        r.check(&format!("colour range {}", i + 1))?;
+    }
+    if let Some(skin) = &s.skin {
+        skin.range.check("skin tone")?;
+        for (name, v) in [
+            ("hueUniformity", skin.hue_uniformity),
+            ("saturationUniformity", skin.saturation_uniformity),
+            ("lightnessUniformity", skin.lightness_uniformity),
+        ] {
+            in_range(&format!("skin tone: `{name}`"), v, 0.0, 100.0)?;
         }
     }
     s.uuid = Some(if builtin {

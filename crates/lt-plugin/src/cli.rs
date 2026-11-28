@@ -356,6 +356,12 @@ fn sign(dir: &Path, key: &Path) -> Result<String, String> {
     // Sign exactly the bytes that were validated.
     let pkg = Package::read_dir(dir).map_err(|e| e.to_string())?;
     inspect_package(&pkg, &luxtable_version(), true).map_err(|e| e.to_string())?;
+    // The signature covers the executable bit, and Luxtable installs no executable file.
+    if let Some(file) = pkg.executables().next() {
+        return Err(format!(
+            "`{file}` is marked executable; plug-ins hold no programs, and a signed package with one can't be installed (chmod -x it)"
+        ));
+    }
     let files = pkg.hashes();
     let sig = trust::sign(&files, &key).map_err(|e| e.to_string())?;
     let path: PathBuf = dir.join(SIGNATURE_FILE);

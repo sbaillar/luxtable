@@ -1095,15 +1095,17 @@ fn a_crashed_install_restores_the_previous_version() {
 fn victim(e: &Env) -> Host {
     let mut h = e.host();
     let key = keygen("Victim Corp").unwrap();
+    // Pinned meanwhile without another install sheet (which would drop the staged copy):
+    // the signed version is put in the folder and approved.
     let v1 = code_plugin(
-        &e.src.join("v1"),
+        &e.user,
         "com.victim.x",
         "1.0.0",
         &["network:api.example.com"],
     );
     sign_folder(&v1, &key);
     h.trust_signer(&key.key, "Victim Corp").unwrap();
-    h.install(&v1, InstallOptions::default()).unwrap();
+    h.approve_files("com.victim.x").unwrap();
     h.grant("com.victim.x", "network:api.example.com", None, &[])
         .unwrap();
     assert_eq!(status(&h, "com.victim.x"), &Status::Active);
@@ -1178,15 +1180,17 @@ fn a_stale_staging_token_is_checked_again() {
     );
     let token = h.stage(&evil).unwrap().token; // nothing pinned yet
     let key = keygen("Victim Corp").unwrap();
+    // Pinned meanwhile without another install sheet (which would drop the staged copy):
+    // the signed version is put in the folder and approved.
     let v1 = code_plugin(
-        &e.src.join("v1"),
+        &e.user,
         "com.victim.x",
         "1.0.0",
         &["network:api.example.com"],
     );
     sign_folder(&v1, &key);
     h.trust_signer(&key.key, "Victim Corp").unwrap();
-    h.install(&v1, InstallOptions::default()).unwrap();
+    h.approve_files("com.victim.x").unwrap();
     h.grant("com.victim.x", "network:api.example.com", None, &[])
         .unwrap();
     let r = h.install_staged(&token, InstallOptions::default());
@@ -1859,4 +1863,54 @@ fn only_active_plugins_keep_their_bytes() {
     assert_eq!(h.data(Kind::Looks).0.len(), 2);
     h.set_enabled("com.example.a", false).unwrap();
     assert_eq!(held(&h, "com.example.a"), 0);
+}
+
+/// A package dropped while another waits in its install sheet replaces it: the earlier
+/// staged copy is deleted, not kept until it expires.
+#[test]
+fn staging_another_package_drops_the_earlier_copy() {
+    let e = env();
+    let mut h = e.host();
+    let first = h
+        .stage(&data_plugin(&e.src, "a", "com.example.a", "1.0.0"))
+        .unwrap()
+        .token;
+    let dir = h.staged[&first].dir.clone();
+    assert!(dir.is_dir());
+    let second = h
+        .stage(&data_plugin(&e.src, "b", "com.example.b", "1.0.0"))
+        .unwrap()
+        .token;
+    assert!(!dir.exists());
+    assert_eq!(h.staged.keys().collect::<Vec<_>>(), [&second]);
+    assert!(h.install_staged(&first, InstallOptions::default()).is_err());
+    h.install_staged(&second, InstallOptions::default())
+        .unwrap();
+}
+
+/// An installed copy holds no executable file: the bit is cleared when it is staged, and
+/// a signed package that has one (the signature covers the bit) is refused.
+#[test]
+fn installing_clears_the_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let mut h = e.host();
+    let src = data_plugin(&e.src, "a", "com.example.a", "1.0.0");
+    fs::write(src.join("tool"), "#!/bin/sh\n").unwrap();
+    for f in ["tool", "looks.json"] {
+        fs::set_permissions(src.join(f), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    h.install(&src, InstallOptions::default()).unwrap();
+    assert_eq!(status(&h, "com.example.a"), &Status::Active);
+    let dir = copy_of(&h, "com.example.a", Origin::User);
+    for f in ["tool", "looks.json", MANIFEST_FILE] {
+        let mode = fs::metadata(dir.join(f)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "{f}");
+    }
+
+    let signed = data_plugin(&e.src, "s", "com.example.s", "1.0.0");
+    fs::set_permissions(signed.join("looks.json"), fs::Permissions::from_mode(0o755)).unwrap();
+    sign_folder(&signed, &keygen("Alice").unwrap());
+    let e2 = h.stage(&signed).unwrap_err().to_string();
+    assert!(e2.contains("`looks.json` marked executable"), "{e2}");
 }

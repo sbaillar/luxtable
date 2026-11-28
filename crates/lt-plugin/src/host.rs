@@ -820,17 +820,24 @@ impl Host {
     /// Copy the package at `src` (a folder or a `.ltplugin` zip) into staging, read it
     /// back and validate *that* copy: what the sheet shows is exactly what installs.
     pub fn stage(&mut self, src: &Path) -> Result<Preview, PluginError> {
-        // Tokens expire: staged copies nobody answered are dropped.
-        let expired: Vec<String> = self
-            .staged
-            .iter()
-            .filter(|(_, st)| st.at.elapsed() > STAGING_TTL)
-            .map(|(t, _)| t.clone())
-            .collect();
-        for t in expired {
+        // One install sheet at a time: a copy staged before (its sheet was left, or
+        // another package was dropped on it) goes.
+        let earlier: Vec<String> = self.staged.keys().cloned().collect();
+        for t in earlier {
             self.discard(&t);
         }
-        let pkg = Package::read(src)?;
+        let mut pkg = Package::read(src)?;
+        // Nothing in a plug-in is run as a program: the installed copy holds no
+        // executable file. A signature covers the bit, so a signed package can't lose it.
+        let marked = pkg.executables().next().map(str::to_owned);
+        if let Some(file) = marked {
+            if pkg.get(trust::SIGNATURE_FILE).is_some() {
+                return Err(PluginError::Install(format!(
+                    "it is signed with `{file}` marked executable; plug-ins hold no programs (its author clears the bit and signs it again)"
+                )));
+            }
+            pkg.clear_executable();
+        }
         fs::create_dir_all(&self.user_dir)?;
         let token = trust::hex(&rand_bytes()?);
         let dir = self.user_dir.join(format!("{STAGING_PREFIX}{token}"));

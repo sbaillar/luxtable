@@ -31,7 +31,8 @@ Film Border.ltplugin/
 
 **Package rules** (checked on every read, install and load; `crates/lt-plugin/src/package.rs`):
 - Regular files only: no symbolic links, no hard links. File names are printable ASCII (stricter than NFC normalisation: no Unicode name forms to normalise), unique ignoring case (APFS can't tell `Looks.json` from `looks.json`), and sorted by their UTF-8 bytes wherever order matters. Dotfiles (`.DS_Store`, AppleDouble `._*`, `.git`) and a zip's `__MACOSX` folder are ignored: never hashed, never read.
-- At most 512 files and 64 MB; a data file at most 1 MB and 200 items; a module at most 16 MB.
+- At most 512 files and 64 MB; a data file at most 1 MB and 200 items; a module at most 16 MB. A file's length is checked before it is read, so a sparse file of any size is a refusal, not an allocation.
+- **No programs:** an installed copy holds no executable file. Installing clears the executable bit; a *signed* package with an executable file is refused (the signature covers the bit), and `lt-plugin sign` refuses to sign one.
 - A zip is read into memory with its names checked (no absolute paths, no `..`, no link entries, sizes capped before inflating), and a single top folder `Name.ltplugin/` is stripped.
 - **Read once:** every file is read into memory once, without following links. Hashing, the signature, parsing and compiling all use those bytes; nothing is reopened by path after it was verified. Only an active plug-in's bytes are kept; one that waits, is off or didn't load is read again when something is decided about it.
 
@@ -149,7 +150,7 @@ The edit vocabulary is one table, `lt_core::edit_keys`: every `EditCodec` key wi
 { "name": "Warm Film", "section": "Film", "groups": ["exposure", "hdr", "curve", "colorBalance"],
   "relative": ["exposure", "hdr"], "absolute": [], "values": { … }, "curves": { "RGB": [[0, 0.05], [0.5, 0.52]] } }
 ```
-Sections appear in the order of first appearance. Third-party UUIDs are derived as for looks; bundled styles carry theirs (`…A010`, `…A004`… in panel order).
+Sections appear in the order of first appearance. Third-party UUIDs are derived as for looks; bundled styles carry theirs (`…A010`, `…A004`… in panel order). A style's `ranges` (colour-editor ranges, at most 64) and `skin` (skin tone) have the app's own shape (`centerHue`, `width`, `smoothness`, `hueShift`, `saturation`, `lightness`; `range` and the three uniformities) and each field is checked against the colour editor's range; a style with anything else is left out.
 
 **`phrases@1`** (`{ "language": "en", "phrases": { "keeper": "key-pick" } }`): phrase → voice command id. Voice commands are English only today, so a pack in another language is listed, not used. The user's own phrases come first; a pack can't take a phrase that already means something (the phrase book's own rules), and a phrase two packs claim is left out of both, with a note.
 
