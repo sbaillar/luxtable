@@ -47,7 +47,7 @@ if pgrep -fq "/Applications/Capture One"; then
 fi
 
 BIN="$ROOT/dist/Luxtable.app/Contents/MacOS/Luxtable"
-[[ -x "$BIN" ]] || die "build first: scripts/build-app.sh (the screen driver is part of it)"
+[[ -x "$BIN" ]] || die "build first: LT_DEV_TOOLS=1 scripts/build-app.sh (the screen driver is a developer mode)"
 RESULTS="$OUT/results"
 WORK="$OUT/work"
 mkdir -p "$RESULTS" "$WORK"

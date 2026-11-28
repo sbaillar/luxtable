@@ -16,6 +16,9 @@ SCRATCH="${SCRATCH:-$ROOT/app/.build}"
 # The shared targets stay iPad-ready: no SwiftUI in Core, AppKit only in Platform/ seams.
 scripts/check-core-platform.sh
 
+# The tests run on a scratch support folder and the helper built here: both are developer
+# overrides, in the Swift code of a debug build and in the core only when asked for.
+export LT_DEV_TOOLS=1
 scripts/ffi.sh >/dev/null
 # Luxtable.app runs the rawler helper only when the user installs it; the tests use the
 # one built here (sample-free tests decode synthetic Sony files, whose colour matrix is

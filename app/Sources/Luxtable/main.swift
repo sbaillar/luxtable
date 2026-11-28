@@ -2,6 +2,13 @@ import AppKit
 import LuxtableCore
 import LuxtableMac
 
+// A build without the developer modes says so and stops, before anything is opened: a
+// script that asked for a scratch support folder never gets the user's library instead.
+if let why = DeveloperModes.refusal(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment) {
+    FileHandle.standardError.write(Data("Luxtable: \(why)\n".utf8))
+    exit(2)
+}
+
 // `Luxtable --self-test` renders one frame through Rust + Metal and exits.
 if CommandLine.arguments.contains("--self-test") {
     Task { @MainActor in
@@ -14,6 +21,8 @@ if CommandLine.arguments.contains("--self-test") {
 }
 
 // `Luxtable --bench…`: the benchmark kit (bench/README.md), headless, then exits.
+// Development builds only (`DeveloperModes`).
+#if DEBUG || LT_DEV_TOOLS
 if BenchCommand.wants(CommandLine.arguments) {
     Task { @MainActor in
         do {
@@ -25,6 +34,7 @@ if BenchCommand.wants(CommandLine.arguments) {
     }
     dispatchMain()
 }
+#endif
 
 // The first launch after the rename copies the old app's preferences and support folder
 // (never changing them), before anything here opens or locks the support folder.

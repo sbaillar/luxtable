@@ -16,6 +16,44 @@ import Testing
         #expect(AppPaths.support(environment: ["LT_SUPPORT_ROOT": ""], arguments: []) == real, "empty override ignored")
     }
 
+    /// The app as released has no developer overrides: its support folder, preferences and
+    /// sessions folder are the user's, whatever the environment or the arguments say.
+    @MainActor @Test func aReleasedBuildIgnoresTheOverrides() {
+        let real = AppPaths.support(environment: [:], arguments: ["Luxtable"])
+        let env = ["LT_SUPPORT_ROOT": "/tmp/x", "LT_LIBRARY_ROOT": "/tmp/lib", "DS_SUPPORT_ROOT": "/tmp/y"]
+        let args = ["Luxtable", "--snapshot", "o.png", "--defaults-suite", "com.apple.finder", "--open", "/tmp"]
+        #expect(AppPaths.support(environment: env, arguments: args, developer: false) == real)
+        #expect(AppModel.defaultsSuiteName(arguments: args, environment: env, developer: false) == nil)
+        #expect(AppModel.defaults(arguments: args, environment: env, developer: false) === UserDefaults.standard)
+        let folder = URL(fileURLWithPath: "/tmp/sessions")
+        #expect(RustImportService.libraryRoot(sessionsFolder: folder, environment: env, arguments: args, developer: false) == folder)
+        #expect(RustImportService.libraryRoot(sessionsFolder: folder, environment: env, arguments: [], developer: true).path == "/tmp/lib")
+        #expect(RustImportService.libraryRoot(sessionsFolder: folder, environment: [:], arguments: args, developer: true)
+            .path.hasSuffix("/Library"))
+        #expect(RustImportService.libraryRoot(sessionsFolder: nil, environment: [:], arguments: [], developer: true)
+            == RustImportService.picturesLibrary)
+    }
+
+    /// Asked for a developer mode, such a build says so and stops (main.swift): a script
+    /// that counts on a scratch support folder never gets the user's library.
+    @Test func aBuildWithoutDeveloperModesRefusesThem() {
+        #expect(DeveloperModes.isAvailable, "the tests are a development build")
+        #expect(DeveloperModes.refusal(arguments: ["Luxtable", "--snapshot", "o.png"], environment: [:]) == nil)
+        for flag in ["--snapshot", "--defaults-suite", "--open", "--import-card", "--bench", "--bench-report", "--bench-new-mode"] {
+            let why = DeveloperModes.refusal(arguments: ["Luxtable", flag, "x"], environment: [:], available: false)
+            #expect(why?.hasPrefix(flag + " needs a development build") == true, "\(flag)")
+        }
+        #expect(DeveloperModes.refusal(arguments: ["Luxtable"], environment: ["LT_SUPPORT_ROOT": "/tmp/x"], available: false)?
+            .hasPrefix("LT_SUPPORT_ROOT") == true)
+        #expect(DeveloperModes.refusal(arguments: ["Luxtable"], environment: ["DS_LIBRARY_ROOT": "/tmp/x"], available: false)?
+            .hasPrefix("LT_LIBRARY_ROOT") == true)
+        // A plain launch, the sample window and the self-test go on.
+        #expect(DeveloperModes.refusal(arguments: ["Luxtable"], environment: ["LT_SUPPORT_ROOT": ""], available: false) == nil)
+        #expect(DeveloperModes.refusal(arguments: ["Luxtable", "--demo", "--samples"], environment: [:], available: false) == nil)
+        #expect(DeveloperModes.refusal(arguments: ["--open", "--self-test"], environment: [:], available: false) == nil,
+                "the program's own path is not an argument")
+    }
+
     /// M4: which preferences domain a process uses. Only a plain run uses the user's.
     @MainActor @Test func defaultsSuiteIsPrivateForSnapshotDevAndExplicitRuns() {
         #expect(AppModel.defaultsSuiteName(arguments: ["Luxtable"], environment: [:]) == nil)

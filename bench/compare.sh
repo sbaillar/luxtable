@@ -68,7 +68,7 @@ case "$(cd "$OUT" && pwd -P)/" in "$(cd "$RAWS" && pwd -P)/"*) die "--out must n
 
 if [[ "$BUILD" == 1 ]]; then
   log "build Luxtable (this checkout)"
-  LT_SKIP_MODELS=1 scripts/build-app.sh
+  LT_DEV_TOOLS=1 LT_SKIP_MODELS=1 scripts/build-app.sh # the bench modes are developer modes
 fi
 
 log "stage RAWs into $OUT/raws"

@@ -3,9 +3,10 @@ import Foundation
 /// Where Luxtable keeps its own state (global index, fallback stores, presets,
 /// archive locks).
 ///
-/// Normally `~/Library/Application Support/Luxtable`. `$LT_SUPPORT_ROOT`
-/// overrides it, and `--snapshot` runs use a scratch folder so dev and
-/// screenshot runs never write the real one (like their own defaults suite).
+/// Normally `~/Library/Application Support/Luxtable`. In a development build
+/// (`DeveloperModes`) `$LT_SUPPORT_ROOT` overrides it, and `--snapshot` runs use a
+/// scratch folder so dev and screenshot runs never write the real one (like their own
+/// defaults suite). The sample window (`--demo --samples`) has a scratch folder of its own.
 public enum AppPaths {
     public static var support: URL {
         support(environment: ProcessInfo.processInfo.environment, arguments: CommandLine.arguments)
@@ -35,13 +36,31 @@ public enum AppPaths {
         #endif
     }
 
-    static func support(environment: [String: String], arguments: [String]) -> URL {
-        if let env = LaunchEnvironment.value("LT_SUPPORT_ROOT", in: environment), !env.isEmpty {
-            return URL(fileURLWithPath: env, isDirectory: true)
+    /// Marks a launch as the sample window ("Try with Sample Photos": demo mode, started
+    /// by the app itself with this flag).
+    public static let sampleFlag = "--samples"
+
+    /// The sample window's support folder: in the temporary folder, emptied by macOS in time.
+    public static var sampleSupport: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("Luxtable Samples", isDirectory: true)
+    }
+
+    /// This launch is the sample window: sample data on `sampleSupport`, never the user's library.
+    static func isSampleWindow(_ arguments: [String]) -> Bool {
+        arguments.contains("--demo") && arguments.contains(sampleFlag)
+    }
+
+    static func support(environment: [String: String], arguments: [String],
+                        developer: Bool = DeveloperModes.isAvailable) -> URL {
+        if developer {
+            if let env = LaunchEnvironment.value("LT_SUPPORT_ROOT", in: environment), !env.isEmpty {
+                return URL(fileURLWithPath: env, isDirectory: true)
+            }
+            if arguments.contains("--snapshot") {
+                return FileManager.default.temporaryDirectory.appendingPathComponent("luxtable-snapshot-support", isDirectory: true)
+            }
         }
-        if arguments.contains("--snapshot") {
-            return FileManager.default.temporaryDirectory.appendingPathComponent("luxtable-snapshot-support", isDirectory: true)
-        }
+        if isSampleWindow(arguments) { return sampleSupport }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("Luxtable", isDirectory: true)

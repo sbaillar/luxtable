@@ -7,6 +7,9 @@
 #   LT_SKIP_MODELS=1 scripts/...    fast dev build without the AI Denoise model
 #   LT_BUNDLE_UPSCALE=1 scripts/... also bundle the AI Upscale model (by default the app
 #                                   downloads it on first use; docs/UPSCALE_MODEL.md)
+#   LT_DEV_TOOLS=1 scripts/...      a build with the developer modes (LT_SUPPORT_ROOT,
+#                                   --snapshot, --open, --bench…): what scripts/screenshots.sh
+#                                   and the benchmark kit run. Never a build to hand out.
 #
 # Signing (default: the local "Luxtable Dev" identity if it is valid, else ad hoc). Every
 # signature has the Hardened Runtime and app/Resources/Luxtable.entitlements, so dev builds
@@ -32,6 +35,16 @@ BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
+# Developer modes (app/Sources/LuxtableCore/App/DeveloperModes.swift) are compiled in only
+# on request, and such a build is never signed for distribution or released.
+DEV_TOOLS="${LT_DEV_TOOLS:-}"
+SWIFT_FLAGS=""
+if [[ "$DEV_TOOLS" == 1 ]]; then
+  [[ -z "${LT_SIGN_IDENTITY:-}" ]] || { echo "error: LT_DEV_TOOLS=1 builds are not for distribution: unset it, or LT_SIGN_IDENTITY" >&2; exit 1; }
+  SWIFT_FLAGS="-Xswiftc -DLT_DEV_TOOLS"
+  printf '\033[1;33mwarning:\033[0m LT_DEV_TOOLS=1: this build has the developer modes. Do not hand it out.\n'
+fi
+
 scripts/ffi.sh
 
 # SwiftPM doesn't track liblt_ffi.a as a link input, so a Rust-only change
@@ -43,8 +56,9 @@ if [[ "$(cat "$LINK_STAMP" 2>/dev/null)" != "$LIB_HASH" ]]; then
   /bin/rm -f "$BIN"
 fi
 
-log "swift build -c release"
-swift build -c release --package-path app --quiet
+log "swift build -c release $SWIFT_FLAGS"
+# shellcheck disable=SC2086 # SWIFT_FLAGS is zero or two words
+swift build -c release --package-path app --quiet $SWIFT_FLAGS
 echo "$LIB_HASH" >"$LINK_STAMP"
 
 log "assemble ${APP#"$ROOT"/}"
@@ -175,6 +189,12 @@ if [[ "$(cat "$STAMP" 2>/dev/null)" != "$INPUTS" ]] || ! codesign --verify "$APP
     /bin/rm -f "$STAMP"
     exit 1
   fi
+  # A released app's core never reads the name of a helper to run from its environment.
+  if [[ "$DEV_TOOLS" != 1 && -n "$(strings -a "$APP/Contents/MacOS/Luxtable" | grep -F LT_RAWLER_HELPER || true)" ]]; then
+    echo "error: the binary reads LT_RAWLER_HELPER (built with dev-overrides?): run scripts/ffi.sh without LT_DEV_TOOLS" >&2
+    /bin/rm -f "$STAMP"
+    exit 1
+  fi
   if [[ -n "$SIGN_ID" ]]; then
     # Opt-in distribution signing. Hardened Runtime + a secure timestamp are what notarization requires.
     log "codesign ($SIGN_ID, Hardened Runtime)"
@@ -201,6 +221,12 @@ else
   log "bundle up to date"
 fi
 codesign --verify --strict "$APP"
+# A build without the developer modes refuses them (status 2) before it opens anything.
+if [[ "$DEV_TOOLS" != 1 ]]; then
+  rc=0
+  LT_SUPPORT_ROOT=/nonexistent "$APP/Contents/MacOS/Luxtable" --snapshot /dev/null >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 2 ]] || { echo "error: this build did not refuse a developer mode (status $rc)" >&2; exit 1; }
+fi
 log "built ${APP#"$ROOT"/} (v${VERSION} build ${BUILD_NUMBER})"
 
 case "${1:-}" in

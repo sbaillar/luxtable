@@ -32,7 +32,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 BIN="$ROOT/dist/Luxtable.app/Contents/MacOS/Luxtable"
-[[ -x "$BIN" ]] || die "build first: scripts/build-app.sh"
+[[ -x "$BIN" ]] || die "build first: LT_DEV_TOOLS=1 scripts/build-app.sh (the bench modes are developer modes)"
 RESULTS="$OUT/results"
 WORK="$OUT/work"
 mkdir -p "$RESULTS" "$WORK"

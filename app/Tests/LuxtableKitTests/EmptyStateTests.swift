@@ -114,11 +114,15 @@ import Testing
 
     @Test func theLauncherStartsADemoOnAScratchSupportFolder() {
         let app = URL(fileURLWithPath: "/Applications/Luxtable.app")
-        let root = URL(fileURLWithPath: "/tmp/Luxtable Samples")
-        #expect(SampleLauncher.openArguments(app: app, supportRoot: root)
-            == ["-n", "-a", "/Applications/Luxtable.app", "--env", "LT_SUPPORT_ROOT=/tmp/Luxtable Samples",
-                "--args", "--demo", "--samples"])
+        // No environment override: the flags alone select the sample window's own folders.
+        #expect(SampleLauncher.openArguments(app: app) == ["-n", "-a", "/Applications/Luxtable.app", "--args", "--demo", "--samples"])
         #expect(SampleLauncher.supportRoot.lastPathComponent == "Luxtable Samples")
+        let sample = ["Luxtable", "--demo", "--samples"]
+        #expect(AppPaths.support(environment: [:], arguments: sample, developer: false) == SampleLauncher.supportRoot)
+        #expect(AppModel.defaultsSuiteName(arguments: sample, environment: [:], developer: false)
+            == SampleLauncher.supportRoot.appendingPathComponent("preferences").path, "its own preferences, never the user's")
+        #expect(AppPaths.support(environment: [:], arguments: ["Luxtable", "--samples"], developer: false) != SampleLauncher.supportRoot,
+                "only the demo")
         #expect(SampleLauncher.live(bundle: app, mode: .live) != nil)
         #expect(SampleLauncher.live(bundle: app, mode: .demo) == nil, "the samples don't open more samples")
         #expect(SampleLauncher.live(bundle: URL(fileURLWithPath: "/usr/local/bin"), mode: .live) == nil, "no bundle to open")
