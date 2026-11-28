@@ -265,7 +265,10 @@ fn host_functions(l: &mut Linker<HostState>, module: &str) -> Result<(), PluginE
         module,
         "error",
         |caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-            let msg = memory(&caller).and_then(|m| read_str(&caller, m, ptr, len));
+            // Shown to the user: one clean line, capped.
+            let msg = memory(&caller)
+                .and_then(|m| read_str(&caller, m, ptr, len))
+                .map(|m| crate::text::message(&m));
             let mut caller = caller;
             caller.data_mut().error = msg;
         },

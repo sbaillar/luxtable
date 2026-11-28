@@ -388,14 +388,14 @@ impl Host {
         let pkg = match Package::read_dir(&p.dir) {
             Ok(pkg) => pkg,
             Err(e) => {
-                p.status = Status::Error(e.to_string());
+                p.status = Status::Error(crate::text::message(&e.to_string()));
                 return p;
             }
         };
         p.files = pkg.hashes();
         match inspect_package(&pkg, &self.luxtable, false) {
             Err(e) => {
-                p.status = Status::Error(e.to_string());
+                p.status = Status::Error(crate::text::message(&e.to_string()));
                 // Name it in the list when at least the manifest reads.
                 p.manifest = pkg
                     .get(MANIFEST_FILE)
@@ -1219,11 +1219,13 @@ impl Host {
                     errors.extend(
                         n.skipped
                             .iter()
-                            .map(|s| format!("{name} ({}): {s}", c.file)),
+                            .map(|s| crate::text::message(&format!("{name} ({}): {s}", c.file))),
                     );
                     out.push((id.to_owned(), c.id.clone(), n.json));
                 }
-                Some(Err(e)) => errors.push(format!("{name} ({}): {e}", c.file)),
+                Some(Err(e)) => {
+                    errors.push(crate::text::message(&format!("{name} ({}): {e}", c.file)));
+                }
                 None => errors.push(format!("{name}: `{}` is missing", c.file)),
             }
         }

@@ -1914,3 +1914,35 @@ fn installing_clears_the_executable_bit() {
     let e2 = h.stage(&signed).unwrap_err().to_string();
     assert!(e2.contains("`looks.json` marked executable"), "{e2}");
 }
+
+/// Text from a package that reaches the Plugins pane (a load problem quoting the
+/// manifest, a pack problem quoting an item) is one clean line with a cap.
+#[test]
+fn load_problems_are_shown_as_one_capped_line() {
+    let e = env();
+    let d = data_plugin(&e.user, "a", "com.example.a", "1.0.0");
+    let id = format!("Fake\\nAlert \\u202E{}", "x".repeat(5000));
+    fs::write(
+        d.join(MANIFEST_FILE),
+        format!("manifest = 1\nid = \"{id}\"\nname = \"N\"\nversion = \"1.0.0\"\napi = 1\n"),
+    )
+    .unwrap();
+    let mut h = e.host();
+    let p = h.plugins().iter().find(|p| p.dir == d).unwrap();
+    let m = err(&p.status);
+    assert!(m.starts_with("`id` \"Fake Alert xxx"), "{m}");
+    assert_eq!(m.chars().count(), crate::text::MESSAGE_MAX);
+
+    let looks = data_plugin(&e.user, "b", "com.example.b", "1.0.0");
+    let name = format!("a\\nb{}", "y".repeat(5000));
+    fs::write(
+        looks.join("looks.json"),
+        format!(r#"[{{"id":"{name}","name":"T"}}]"#),
+    )
+    .unwrap();
+    h.reload();
+    h.approve_files("com.example.b").unwrap();
+    let errors = h.data(Kind::Looks).1;
+    assert!(errors[0].contains("look `a byyy"), "{errors:?}");
+    assert_eq!(errors[0].chars().count(), crate::text::MESSAGE_MAX);
+}

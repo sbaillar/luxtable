@@ -661,3 +661,35 @@ fn removing_one_folder_leaves_the_other_copy_of_its_id() {
     assert!(left[0].permissions[0].granted);
     assert!(h.user_folder(s(&e.src)).is_err(), "not a plug-in folder");
 }
+
+/// Text a package controls reaches the pane as one capped line: a refused install
+/// quoting its manifest, and a warning quoting an unknown key.
+#[test]
+fn package_text_in_errors_and_warnings_is_one_capped_line() {
+    let _g = serial();
+    let e = env();
+    let h = PluginHost::open(None, s(&e.user));
+    let src = looks(&e.src, "com.example.l", "1.0.0");
+    let toml = fs::read_to_string(src.join("plugin.toml")).unwrap();
+    let long = "y".repeat(2000);
+    fs::write(
+        src.join("plugin.toml"),
+        toml.replace("com.example.l", &format!("Fake\\nAlert{long}")),
+    )
+    .unwrap();
+    let DsError::InvalidArgument { message } = h.preview(s(&src)).unwrap_err() else {
+        panic!("not a refusal")
+    };
+    assert!(message.starts_with("`id` \"Fake Alertyyy"), "{message}");
+    assert_eq!(message.chars().count(), lt_plugin::text::MESSAGE_MAX);
+
+    fs::write(
+        src.join("plugin.toml"),
+        format!("\"odd\\nkey{long}\" = 1\n{toml}"),
+    )
+    .unwrap();
+    install(&h, &src, false).unwrap();
+    let w = &record(&h, "com.example.l").warnings[0];
+    assert!(w.starts_with("unknown key `odd keyyyy"), "{w}");
+    assert_eq!(w.chars().count(), lt_plugin::text::MESSAGE_MAX);
+}

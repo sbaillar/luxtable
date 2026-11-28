@@ -841,3 +841,18 @@ fn a_budget_of_many_slices_is_kept() {
     let e = run8(&p, &mut px, 1, 1, json!({"count": 50_000_000})).unwrap_err();
     assert!(e.to_string().contains("took too long"), "{e}");
 }
+
+/// A plug-in's own error text is shown as one clean line with a cap.
+#[test]
+fn a_plugins_error_text_is_one_capped_line() {
+    let body = format!(
+        "(data (i32.const 4096) \"Fake\\0aAlert\\e2\\80\\ae {}\") {SIG} (call $error (i32.const 4096) (i32.const 1500)) (i32.const 3))",
+        "x".repeat(1500)
+    );
+    let mut px = vec![1u8; 4];
+    let e = run8(&pp(&body), &mut px, 1, 1, json!({}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("Test: Fake Alert xxx"), "{e}");
+    assert_eq!(e.chars().count(), "Test: ".len() + crate::text::MESSAGE_MAX);
+}

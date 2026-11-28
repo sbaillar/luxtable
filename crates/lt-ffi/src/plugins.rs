@@ -27,7 +27,8 @@ fn err(e: lt_plugin::PluginError) -> DsError {
             message: e.to_string(),
         },
         lt_plugin::PluginError::Cancelled => DsError::Cancelled,
-        e => DsError::invalid(e.to_string()),
+        // It may quote the package (a manifest value, a file name): one capped line.
+        e => DsError::invalid(lt_plugin::text::message(&e.to_string())),
     }
 }
 
@@ -415,7 +416,14 @@ impl PluginHost {
                         .map(|m| permissions(m, &granted, built_in))
                         .unwrap_or_default(),
                     contributions: m.map(contributions).unwrap_or_default(),
-                    warnings: m.map(|m| m.warnings.clone()).unwrap_or_default(),
+                    warnings: m
+                        .map(|m| {
+                            m.warnings
+                                .iter()
+                                .map(|w| lt_plugin::text::message(w))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     has_code: m.is_some_and(lt_plugin::Manifest::has_code),
                 }
             })
