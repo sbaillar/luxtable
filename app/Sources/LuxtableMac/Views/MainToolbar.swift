@@ -287,8 +287,8 @@ struct ArchiveBadge: View {
         } label: {
             Label(ArchiveDisplay.short(state), systemImage: ArchiveDisplay.symbol(state))
         }
-        .buttonStyle(ToolbarPillStyle(showsTitle: showsTitle))
-        .foregroundStyle(tint)
+        .buttonStyle(ToolbarPillStyle(showsTitle: showsTitle, tint: tint))
+        .background { ArchiveFill(fill: ArchiveDisplay.fill(state)) }
         .help(ArchiveDisplay.badgeHelp(model.archiveStatus, settings: model.settings.archiveSnapshot))
         .accessibilityLabel(ToolbarControl.archive.control(model).label)
         .popover(isPresented: $model.archivePopoverShown, arrowEdge: .bottom) {
@@ -303,6 +303,45 @@ struct ArchiveBadge: View {
         case .behind, .offline, .unavailable, .notArchived: DS.textSecondary
         case .failed, .problems: DS.reject
         }
+    }
+}
+
+/// The archive badge filling up from the left as a sync runs, a progress bar the size of
+/// the whole button. With no size known yet, a band sweeps across it instead.
+private struct ArchiveFill: View {
+    let fill: ArchiveDisplay.Fill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var sweep = false
+
+    var body: some View {
+        GeometryReader { g in
+            switch fill {
+            case .none:
+                Color.clear
+            case .fraction(let f):
+                Rectangle().fill(DS.accent.opacity(0.32))
+                    .frame(width: g.size.width * f)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: f)
+            case .indeterminate:
+                if reduceMotion {
+                    Rectangle().fill(DS.accent.opacity(0.18))
+                } else {
+                    let band = g.size.width * 0.35
+                    Rectangle().fill(DS.accent.opacity(0.32))
+                        .frame(width: band)
+                        .offset(x: sweep ? g.size.width - band : 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onAppear {
+                            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { sweep = true }
+                        }
+                        .onDisappear { sweep = false }
+                }
+            }
+        }
+        .clipShape(.capsule)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true) // the badge's label already says the percentage
     }
 }
 
