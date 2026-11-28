@@ -114,10 +114,26 @@ public enum StackCoverFile {
         var stacks: [StackCover] = []
     }
 
-    /// The covers in `url`; none when the file isn't there. Throws when it can't be read.
+    /// More than any session's covers take (a cover is about 60 bytes): a session folder
+    /// can come from someone else, and its files are not read whatever their size.
+    static let maxBytes = 16 << 20
+
+    /// The covers in `url`; none when the file isn't there. Throws when it can't be read:
+    /// only a regular file (never a link, a pipe or a device) of at most `maxBytes`.
     public static func read(_ url: URL) throws -> [StackCover] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        return try JSONDecoder().decode(Contents.self, from: Data(contentsOf: url)).stacks
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return [] }
+            throw CocoaError(.fileReadUnknown, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_size <= maxBytes else {
+            throw CocoaError(.fileReadTooLarge, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        guard data.count <= maxBytes else { throw CocoaError(.fileReadTooLarge, userInfo: [NSFilePathErrorKey: url.path]) }
+        return try JSONDecoder().decode(Contents.self, from: data).stacks
     }
 
     /// Replace `url` atomically: a temporary file next to it, flushed to disk, then renamed over it.

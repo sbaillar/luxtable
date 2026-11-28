@@ -34,6 +34,34 @@ import Testing
         return other
     }
 
+    /// Taking the lock truncates the lock file: a link planted there must not have the
+    /// app empty whatever it points at.
+    @Test func aLinkInPlaceOfTheLockFileIsNotFollowed() throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let victim = root.appendingPathComponent("someone's file")
+        try Data("keep me".utf8).write(to: victim)
+        let lock = root.appendingPathComponent(InstanceLock.fileName)
+        try FileManager.default.createSymbolicLink(at: lock, withDestinationURL: victim)
+        guard case .failed(let why) = InstanceLock.acquire(in: root) else {
+            Issue.record("the lock was taken through a link")
+            return
+        }
+        #expect(why.contains("can't open"))
+        #expect(try Data(contentsOf: victim) == Data("keep me".utf8), "untouched")
+        // Not a regular file (a directory in its place): no lock either, and the app still starts.
+        try FileManager.default.removeItem(at: lock)
+        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        guard case .failed = InstanceLock.acquire(in: root) else {
+            Issue.record("a directory was locked")
+            return
+        }
+        var messages: [String] = []
+        let started = InstanceLock.claimForGUI(support: root, activate: { _ in false }, alert: { _ in }, report: { messages.append($0) })
+        #expect(started)
+        #expect(messages.first?.contains("instance lock unavailable") == true)
+    }
+
     @Test func aSecondProcessCannotTakeTheLockWhileThisOneHoldsIt() throws {
         let root = try Self.tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
