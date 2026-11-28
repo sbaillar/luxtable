@@ -293,6 +293,16 @@ public final class RustArchiveService: ArchiveService, @unchecked Sendable {
 
     static func date(_ ms: Int64?) -> Date? { ms.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 
+    /// One run, from the recent list or the saved history.
+    static func run(_ r: ArchiveRun) -> ArchiveDetail.Run {
+        ArchiveDetail.Run(session: r.session, trigger: r.trigger, outcome: r.outcome, message: r.message,
+                          started: date(r.startedMs) ?? .distantPast, duration: .milliseconds(Int64(clamping: r.durationMs)),
+                          warnings: r.warnings, problems: r.problems, detail: r.detail,
+                          bytes: r.bytesTransferred.map { Int64(clamping: $0) },
+                          files: r.filesTransferred.map { Int(clamping: $0) },
+                          filesChecked: r.filesChecked.map { Int(clamping: $0) })
+    }
+
     /// Badge state and popover detail from the manager's overview.
     public static func status(_ o: ArchiveOverview, settings s: ArchiveSettingsSnapshot) -> ArchiveStatus {
         let sessions = o.sessions.map { x in
@@ -305,14 +315,9 @@ public final class RustArchiveService: ArchiveService, @unchecked Sendable {
                                   errorDetail: x.lastErrorDetail,
                                   originals: Int(x.originals), rejectsExcluded: Int(x.rejectsExcluded))
         }
-        let runs = o.runs.map { r in
-            ArchiveDetail.Run(session: r.session, trigger: r.trigger, outcome: r.outcome, message: r.message,
-                              started: date(r.startedMs) ?? .distantPast, duration: .milliseconds(Int64(r.durationMs)),
-                              warnings: r.warnings, problems: r.problems, detail: r.detail)
-        }
         let detail = ArchiveDetail(targetReason: o.target.available ? nil : o.target.reason,
                                    rsync: o.rsync ?? o.rsyncError.map { "rsync: \($0)" },
-                                   sessions: sessions, runs: runs)
+                                   sessions: sessions, runs: o.runs.map(run), history: o.history.map(run))
         let archivable = sessions.filter { $0.notArchivable == nil }
         let pending = archivable.reduce(0) { $0 + $1.pending }
         let problems = archivable.reduce(0) { $0 + $1.problems.count }

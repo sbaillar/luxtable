@@ -10,6 +10,7 @@ Luxtable can copy your sessions to an archive in the background: a folder (for e
 - Choose whether rejected photos are archived too (**Archive rejected photos**). With it off, rejects and the session's Trash stay out of the archive.
 - Each session gets its own folder in the archive. Switching destinations never moves or deletes what is already archived.
 - The archive button in the toolbar shows the status: up to date, behind, offline or a problem, with the recent runs.
+- Its history covers the last 30 days of the open sessions' runs to this target: a chart of each run's average speed (failed runs in red on the baseline, runs that left files out in red at their speed) and, under it, the average speed, the data and files sent, the number of runs, how many succeeded and how long a run takes. Each session keeps its last 200 runs, so the history is still there after a relaunch.
 - **Sync Now** in that popover archives at once. While a run is going the button is **Stop**: the run ends, what it already copied stays in the archive, and nothing more is copied until the next scheduled check or **Sync Now**.
 
 ![The archive popover after a run.](../screenshots/archive-popover.png)

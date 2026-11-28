@@ -156,6 +156,7 @@ public enum ArchiveDisplay {
         let took = secs < 10 ? String(format: "%.1f s", secs) : "\(Safe.clampedInt(secs)) s"
         var s = "\(r.session) · \(r.trigger) · \(r.outcome)"
         if ["succeeded", "failed", "incomplete"].contains(r.outcome) { s += " " + String(localized: "in \(took)") }
+        if let sent = sentLine(r) { s += " · " + sent }
         if !r.problems.isEmpty { s += ": " + String(localized: "\(r.problems.count) not archived") }
         if let m = r.message { s += ": \(m)" }
         if !r.warnings.isEmpty { s += r.warnings.count == 1
@@ -167,6 +168,141 @@ public enum ArchiveDisplay {
     /// Whether a run line shows as a problem (red) in the popover.
     public static func isProblem(_ r: ArchiveDetail.Run) -> Bool {
         r.outcome != "succeeded" && r.outcome != "cancelled" && r.outcome != "busy"
+    }
+
+    // MARK: History (the popover's chart and figures)
+
+    /// How far back the popover's history looks.
+    public static let historyDays = 30
+
+    /// "Last 30 days", the history's heading.
+    public static func historyPeriod(days: Int = historyDays) -> String {
+        String(localized: "Last \(days) days")
+    }
+
+    static func seconds(_ d: Duration) -> Double {
+        Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+    }
+
+    /// A finished run's average speed (bytes/s) over the whole run; `nil` when it sent
+    /// nothing, or what it sent isn't known.
+    public static func bytesPerSecond(_ r: ArchiveDetail.Run) -> Double? {
+        guard let bytes = r.bytes, bytes > 0 else { return nil }
+        let s = seconds(r.duration)
+        return s > 0 ? Double(bytes) / s : nil
+    }
+
+    /// "12.3 MB/s".
+    public static func rateText(_ bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite, bytesPerSecond >= 0 else { return "–" }
+        return ByteCountFormatter.string(fromByteCount: Int64(clamping: Safe.clampedInt(bytesPerSecond)), countStyle: .file) + "/s"
+    }
+
+    /// The history's runs that ran ("busy" never did) and started in the last `days`.
+    public static func historyRuns(_ runs: [ArchiveDetail.Run], now: Date, days: Int = historyDays) -> [ArchiveDetail.Run] {
+        let since = now.addingTimeInterval(-Double(days) * 86_400)
+        return runs.filter { $0.outcome != "busy" && $0.started >= since }
+    }
+
+    /// What the history's figures add up to.
+    public struct HistorySummary: Equatable, Sendable {
+        /// Runs that ran, stopped ones included.
+        public var runs = 0
+        public var succeeded = 0
+        /// Succeeded of the runs that weren't stopped by the user; `nil` without any.
+        public var successRate: Double?
+        /// Data and files sent by the runs that say so.
+        public var bytes: Int64 = 0
+        public var files = 0
+        /// Everything sent over the time it took, across the runs that sent something.
+        public var averageRate: Double?
+        /// Of the runs that finished (succeeded or incomplete).
+        public var averageDuration: Duration?
+        public init() {}
+    }
+
+    public static func historySummary(_ all: [ArchiveDetail.Run], now: Date, days: Int = historyDays) -> HistorySummary {
+        let runs = historyRuns(all, now: now, days: days)
+        var s = HistorySummary()
+        s.runs = runs.count
+        s.succeeded = runs.filter { $0.outcome == "succeeded" }.count
+        let judged = runs.filter { $0.outcome != "cancelled" }.count
+        s.successRate = judged > 0 ? Double(s.succeeded) / Double(judged) : nil
+        s.bytes = runs.reduce(0) { $0.addingReportingOverflow($1.bytes ?? 0).partialValue }
+        s.files = runs.reduce(0) { $0.addingReportingOverflow($1.files ?? 0).partialValue }
+        let sending = runs.filter { bytesPerSecond($0) != nil }
+        let sent = sending.reduce(0.0) { $0 + Double($1.bytes ?? 0) }
+        let took = sending.reduce(0.0) { $0 + seconds($1.duration) }
+        s.averageRate = took > 0 ? sent / took : nil
+        let finished = runs.filter { ["succeeded", "incomplete"].contains($0.outcome) }
+        if !finished.isEmpty {
+            let total = finished.reduce(0.0) { $0 + seconds($1.duration) }
+            s.averageDuration = .milliseconds(Int64(clamping: Safe.clampedInt(total / Double(finished.count) * 1000)))
+        }
+        return s
+    }
+
+    /// One figure under the chart, e.g. ("Avg speed", "48 MB/s").
+    public struct HistoryFigure: Equatable, Sendable, Identifiable {
+        public var id: String { title }
+        public var title: String
+        public var value: String
+    }
+
+    public static func historyFigures(_ s: HistorySummary) -> [HistoryFigure] {
+        [
+            HistoryFigure(title: String(localized: "Avg speed"), value: s.averageRate.map(rateText) ?? "–"),
+            HistoryFigure(title: String(localized: "Data sent"),
+                          value: ByteCountFormatter.string(fromByteCount: s.bytes, countStyle: .file)),
+            HistoryFigure(title: String(localized: "Files sent"), value: s.files.formatted()),
+            HistoryFigure(title: String(localized: "Runs"), value: s.runs.formatted()),
+            HistoryFigure(title: String(localized: "Succeeded"),
+                          value: s.successRate.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "–"),
+            HistoryFigure(title: String(localized: "Avg run"),
+                          value: s.averageDuration.map { Formatters.duration(seconds($0)) } ?? "–"),
+        ]
+    }
+
+    /// One mark in the bandwidth chart.
+    public struct ChartPoint: Equatable, Sendable, Identifiable {
+        public var id: String
+        public var date: Date
+        /// The run's average speed, MB/s (0 for a failed run).
+        public var megabytesPerSecond: Double
+        /// Failed, or left files out: drawn apart.
+        public var failed: Bool
+        /// For VoiceOver and the tooltip, e.g. "Trip: 48 MB/s".
+        public var label: String
+    }
+
+    /// The chart's marks: one per run that sent something, at its average speed, and one
+    /// per failed run on the baseline. Runs with nothing to send, and stopped ones, measure
+    /// nothing and are left out.
+    public static func chartPoints(_ all: [ArchiveDetail.Run], now: Date, days: Int = historyDays) -> [ChartPoint] {
+        historyRuns(all, now: now, days: days).enumerated().compactMap { i, r in
+            let failed = isProblem(r)
+            if let rate = bytesPerSecond(r) {
+                return ChartPoint(id: "\(i)-\(r.id)", date: r.started, megabytesPerSecond: rate / 1e6, failed: failed,
+                                  label: "\(r.session): \(rateText(rate))")
+            }
+            guard failed else { return nil }
+            return ChartPoint(id: "\(i)-\(r.id)", date: r.started, megabytesPerSecond: 0, failed: true,
+                              label: "\(r.session): " + (r.message ?? r.outcome))
+        }
+    }
+
+    /// What a run sent, e.g. "1.2 GB, 34 of 1,200 files at 40 MB/s" (`nil` when unknown).
+    public static func sentLine(_ r: ArchiveDetail.Run) -> String? {
+        guard let bytes = r.bytes, let files = r.files else { return nil }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let n = files.formatted()
+        var s = if let checked = r.filesChecked {
+            String(localized: "\(size), \(n) of \(checked.formatted()) files")
+        } else {
+            files == 1 ? String(localized: "\(size), \(n) file") : String(localized: "\(size), \(n) files")
+        }
+        if let rate = bytesPerSecond(r) { s += " " + String(localized: "at \(rateText(rate))") }
+        return s
     }
 
     public static func canSyncNow(_ s: ArchiveStatus.State) -> Bool {
