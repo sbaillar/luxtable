@@ -1085,6 +1085,11 @@ fn a_duplicated_session_folder_gets_its_own_archive() {
     assert_ne!(b_id.id, a_id.id);
     assert_eq!(b_id.folder.as_deref(), Some(b_folder.as_str()));
     assert_eq!(load_identity(&a_root, None).unwrap(), a_id, "untouched");
+    // The copy's run history starts with its own runs, not the original's.
+    let a_history = history::load(&a_root);
+    let b_history = history::load(&b_root);
+    assert_eq!(a_history.len(), 1, "{a_history:?}");
+    assert!(!b_history.is_empty() && !b_history.contains(&a_history[0]));
     // The original's archive is as it was: nothing replaced, nothing in its trash.
     assert_eq!(
         fs::read(target.join(&a_folder).join("Capture").join(name)).unwrap(),
@@ -1554,6 +1559,92 @@ fn the_last_result_survives_a_relaunch() {
     assert_eq!(other.last_success_ms, None);
     assert!(!other.clean());
     assert!(SavedState::load(&store, &cfg.target).clean());
+}
+
+/// Each run says what it sent, and the runs are kept in the session's store: a
+/// relaunch still has them for the popover's chart, for this target only.
+#[test]
+fn run_history_with_its_figures_survives_a_relaunch() {
+    let Some(rsync) = rsyncs().into_iter().next() else {
+        return;
+    };
+    let t = tempfile::tempdir().unwrap();
+    let files = originals(t.path());
+    let h = internal_session(t.path(), "S", &files[..2]);
+    let target = t.path().join("target");
+    fs::create_dir_all(&target).unwrap();
+    let cfg = config(&target, t.path());
+    let fake = failing_rsync(t.path(), "rsync: connection unexpectedly closed");
+    let m = manager(
+        cfg.clone(),
+        Arc::new(real_check),
+        Arc::new(SystemRunner),
+        fake,
+    );
+    m.after_import(h.clone(), 2).unwrap();
+    wait("failed run", 30, || {
+        runs(&m).iter().any(|r| r.outcome == "failed")
+    });
+    assert!(m.shutdown(3000).unwrap());
+    drop(m);
+    let m = manager(
+        cfg.clone(),
+        Arc::new(real_check),
+        Arc::new(SystemRunner),
+        rsync.clone(),
+    );
+    m.register_session(h.clone()).unwrap();
+    wait("catch-up run", 60, || {
+        runs(&m).iter().any(|r| r.outcome == "succeeded")
+    });
+    let ok = runs(&m)[0].clone();
+    let sent: u64 = files[..2]
+        .iter()
+        .map(|f| fs::metadata(f).unwrap().len())
+        .sum();
+    assert!(ok.bytes_transferred.unwrap() >= sent, "{ok:?}");
+    assert!(ok.files_transferred.unwrap() >= 2, "{ok:?}");
+    assert!(ok.files_checked.unwrap() >= 2, "{ok:?}");
+    let history = m.status().unwrap().history;
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| r.outcome.as_str())
+            .collect::<Vec<_>>(),
+        ["failed", "succeeded"],
+        "oldest first, both launches"
+    );
+    assert_eq!(
+        history[0].bytes_transferred, None,
+        "a failed run sent nothing known"
+    );
+    assert_eq!(history[1].bytes_transferred, ok.bytes_transferred);
+    assert!(history[0].detail.is_none() && history[1].warnings.is_empty());
+    assert!(m.shutdown(3000).unwrap());
+    drop(m);
+
+    // Relaunch: no run this launch, the history is still there.
+    let m = manager(
+        cfg.clone(),
+        offline(),
+        Arc::new(SystemRunner),
+        rsync.clone(),
+    );
+    m.register_session(h.clone()).unwrap();
+    let st = m.status().unwrap();
+    assert_eq!(st.runs, []);
+    assert_eq!(st.history, history);
+    // Another target: its own (empty) history.
+    m.set_config(ArchiveConfig {
+        target: t.path().join("other").to_string_lossy().into_owned(),
+        ..cfg.clone()
+    })
+    .unwrap();
+    assert_eq!(m.status().unwrap().history, []);
+    assert!(m.shutdown(3000).unwrap());
+    // On disk, in the session's store.
+    let store = PathBuf::from(h.root().unwrap());
+    assert_eq!(history::load(&store).len(), 2);
 }
 
 #[test]
