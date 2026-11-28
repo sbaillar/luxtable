@@ -21,6 +21,36 @@ pub trait Snapshotter: Send + Sync {
     fn snapshot(&self, session_dir: &Path, dest: &Path) -> Result<(), String>;
 }
 
+/// What a run moved, for the run history. `None` where the destination couldn't
+/// tell (rsync printed no `--stats`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunStats {
+    /// Bytes of file data sent (files that were new or changed).
+    pub bytes_transferred: Option<u64>,
+    /// Files sent.
+    pub files_transferred: Option<u64>,
+    /// Entries compared with the archive. rsync 3 counts regular files;
+    /// openrsync's count includes folders.
+    pub files_checked: Option<u64>,
+}
+
+impl RunStats {
+    /// `self` followed by `other` (another rsync pass): what was sent adds up; what
+    /// was checked is the first pass's (later passes check subsets of it).
+    #[must_use]
+    pub fn then(self, other: Self) -> Self {
+        let add = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (a, b) => a.or(b),
+        };
+        Self {
+            bytes_transferred: add(self.bytes_transferred, other.bytes_transferred),
+            files_transferred: add(self.files_transferred, other.files_transferred),
+            files_checked: self.files_checked.or(other.files_checked),
+        }
+    }
+}
+
 /// What an archive pass did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveOutcome {
@@ -34,6 +64,8 @@ pub struct ArchiveOutcome {
     /// (`"<path>: <reason>"`) and a failed DB snapshot. Empty on a clean run;
     /// otherwise the pass is incomplete (see [`crate::ArchiveError::Incomplete`]).
     pub problems: Vec<String>,
+    /// What this pass moved.
+    pub stats: RunStats,
 }
 
 /// Archives a session folder to a target.
@@ -145,6 +177,7 @@ impl Archiver {
             snapshot,
             warnings,
             problems,
+            stats: res.stats,
         })
     }
 }

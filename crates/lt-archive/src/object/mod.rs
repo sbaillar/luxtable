@@ -45,7 +45,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::ArchiveError;
-use crate::archiver::{ArchiveOutcome, SNAPSHOT_REL, TRASH_DIR, take_snapshot, trash_stamp};
+use crate::archiver::{
+    ArchiveOutcome, RunStats, SNAPSHOT_REL, TRASH_DIR, take_snapshot, trash_stamp,
+};
 use crate::dest::{Destination, DestinationKind, SessionSource};
 use crate::exclude::Excludes;
 use crate::rsync::{LEGACY_PARTIAL_DIR, PARTIAL_DIR, RsyncProgress};
@@ -596,7 +598,8 @@ impl ObjectDestination {
 
     /// Archive one file at `key`: skipped when the object has the same BLAKE3,
     /// otherwise its previous version is kept (unless `replace_in_place`) and the
-    /// file uploaded and verified. Returns the file's hash.
+    /// file uploaded and verified. Returns the file's hash, and whether it was
+    /// uploaded (`false`: the object already held it).
     ///
     /// The object is always asked for first, listed or not: the run's listing is from
     /// its start, and an object that appeared since (another Mac archiving the same
@@ -609,7 +612,7 @@ impl ObjectDestination {
         stamp: &str,
         sent: &mut dyn FnMut(u64),
         cancel: &AtomicBool,
-    ) -> Result<String, FileError> {
+    ) -> Result<(String, bool), FileError> {
         let local = |e: std::io::Error| FileError::Problem(e.to_string());
         let meta = |hash: &str| {
             vec![
@@ -631,7 +634,7 @@ impl ObjectDestination {
         if let Some(head) = self.client.head_object(key, cancel)? {
             if head.size == size && head.blake3.as_deref() == Some(hash.as_str()) {
                 sent(size);
-                return Ok(hash);
+                return Ok((hash, false));
             }
             if !replace_in_place {
                 self.keep_previous(key, &head, stamp, cancel)?;
@@ -650,7 +653,7 @@ impl ObjectDestination {
             self.multipart(f, key, &hash, &meta(&hash), sent, cancel)?;
         }
         self.verify(key, size, &hash, cancel)?;
-        Ok(hash)
+        Ok((hash, true))
     }
 
     /// Upload a large file in parts, read one at a time; aborted on any failure.
@@ -930,6 +933,13 @@ impl Destination for ObjectDestination {
             started: Instant::now(),
         };
         progress(&t.progress());
+        // Every file walked is checked (most by the fast pre-check); only uploads count
+        // as sent.
+        let mut stats = RunStats {
+            bytes_transferred: Some(0),
+            files_transferred: Some(0),
+            files_checked: Some(files.len() as u64),
+        };
         let stamp = trash_stamp(now);
         let save = |cache: &BTreeMap<String, Uploaded>| {
             if let Ok(b) = serde_json::to_vec(cache) {
@@ -955,7 +965,14 @@ impl Destination for ObjectDestination {
                 cancel,
             );
             match r {
-                Ok(blake3) => {
+                Ok((blake3, uploaded)) => {
+                    if uploaded {
+                        stats = stats.then(RunStats {
+                            bytes_transferred: Some(f.size),
+                            files_transferred: Some(1),
+                            files_checked: None,
+                        });
+                    }
                     cache.insert(
                         f.rel.clone(),
                         Uploaded {
@@ -985,6 +1002,7 @@ impl Destination for ObjectDestination {
             snapshot,
             warnings,
             problems,
+            stats,
         })
     }
 }

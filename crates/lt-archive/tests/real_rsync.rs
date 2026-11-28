@@ -541,3 +541,43 @@ fn replaced_snapshot_is_not_backed_up_but_replaced_sidecars_are() {
         assert!(trashed.iter().any(|n| n == "A.ARW.json"), "{trashed:?}");
     }
 }
+
+/// Every rsync, openrsync too, says what a run sent (`--stats`): the first run sends
+/// the session, the next one nothing.
+#[test]
+fn stats_say_what_each_run_sent_on_both_rsyncs() {
+    for r in rsyncs() {
+        let t = tempfile::tempdir().unwrap();
+        let (s, target) = setup(t.path());
+        let a = Archiver::new(r.clone(), Some(Arc::new(Snap(false))));
+        let run = |secs| {
+            a.archive(
+                &s,
+                &target,
+                when(secs),
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .stats
+        };
+        let first = run(1_790_000_000);
+        // A.ARW, its settings JSON and the snapshot, at least.
+        assert!(
+            first.files_transferred.unwrap() >= 3,
+            "{:?} {first:?}",
+            r.flavor()
+        );
+        assert!(first.bytes_transferred.unwrap() >= 3 + 14 + 14, "{first:?}");
+        // The original and its settings (the snapshot has its own pass).
+        assert!(first.files_checked.unwrap() >= 2, "{first:?}");
+        let again = run(1_790_000_100);
+        // Only the snapshot is rewritten every run.
+        assert!(
+            again.files_transferred.unwrap() <= 1,
+            "{:?} {again:?}",
+            r.flavor()
+        );
+        assert!(again.bytes_transferred.unwrap() <= 14, "{again:?}");
+    }
+}

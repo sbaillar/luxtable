@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::ArchiveError;
-use crate::archiver::SNAPSHOT_REL;
+use crate::archiver::{RunStats, SNAPSHOT_REL};
 
 /// Homebrew rsync 3.x (preferred), then the system openrsync.
 pub const DEFAULT_RSYNC_PATHS: &[&str] = &["/opt/homebrew/bin/rsync", "/usr/bin/rsync"];
@@ -273,6 +273,30 @@ fn parse_hms(s: &str) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
+/// Take what one line of rsync's `--stats` summary says into `stats`; any other
+/// line is ignored. Understands rsync 3 (`Number of regular files transferred: 2`,
+/// `Total transferred file size: 305,000 bytes`, `Number of files: 4 (reg: 2, dir: 2)`),
+/// rsync 2 (`Number of files transferred: 2`) and openrsync (`… 305000 B`).
+pub fn parse_stats_line(line: &str, stats: &mut RunStats) {
+    let Some((key, value)) = line.trim().split_once(": ") else {
+        return;
+    };
+    let number =
+        |s: &str| -> Option<u64> { s.split_whitespace().next()?.replace(',', "").parse().ok() };
+    match key {
+        "Number of regular files transferred" | "Number of files transferred" => {
+            stats.files_transferred = number(value);
+        }
+        "Total transferred file size" => stats.bytes_transferred = number(value),
+        "Number of files" => {
+            // rsync 3 splits it: `4 (reg: 2, dir: 2)`; the regular files are what count.
+            let reg = value.split_once("reg: ").and_then(|(_, r)| number(r));
+            stats.files_checked = reg.or_else(|| number(value));
+        }
+        _ => {}
+    }
+}
+
 /// Result of one rsync invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncResult {
@@ -282,6 +306,8 @@ pub struct SyncResult {
     /// `"<path relative to the source>: <reason>"` each. They are **not** in
     /// the archive: the run is incomplete, not a success.
     pub skipped: Vec<String>,
+    /// What the passes sent, from their `--stats` summaries.
+    pub stats: RunStats,
 }
 
 /// A detected rsync binary plus a runner to execute it.
@@ -395,6 +421,8 @@ impl RsyncRunner {
     ///   re-send (and trash) every file on targets with coarser timestamps.
     ///   Same-second sidecar edits are caught by the checksum pass instead.
     /// * rsync 3 only: `--info=progress2`.
+    /// * `--stats` (every pass, every flavour, openrsync too): the summary at the end
+    ///   says what was sent, for the run history ([`parse_stats_line`]).
     /// * `--safe-links` (every pass): a link that points outside the session (an
     ///   absolute one, or one that climbs out with `..`) is left out. The session
     ///   folder can come from someone else, and such a link would otherwise sit in
@@ -456,6 +484,7 @@ impl RsyncRunner {
             "--safe-links".into(),
             "--no-owner".into(),
             "--no-group".into(),
+            "--stats".into(),
             format!("--timeout={TIMEOUT_SECS}").into(),
             format!("--partial-dir={PARTIAL_DIR}").into(),
         ];
@@ -495,6 +524,7 @@ impl RsyncRunner {
             "--safe-links".into(),
             "--no-owner".into(),
             "--no-group".into(),
+            "--stats".into(),
             format!("--timeout={timeout_secs}").into(),
             format!("--partial-dir={PARTIAL_DIR}").into(),
             "--backup".into(),
@@ -551,6 +581,7 @@ impl RsyncRunner {
                 program: self.program.clone(),
                 args,
             };
+            let mut stats = RunStats::default();
             let out = self
                 .runner
                 .run(
@@ -558,6 +589,8 @@ impl RsyncRunner {
                     &mut |line| {
                         if let Some(p) = parse_progress(line) {
                             progress(&p);
+                        } else {
+                            parse_stats_line(line, &mut stats);
                         }
                     },
                     cancel,
@@ -570,6 +603,7 @@ impl RsyncRunner {
                 return Err(ArchiveError::Cancelled);
             }
             let r = classify_exit(out.code, &out.stderr, src)?;
+            result.stats = result.stats.then(stats);
             for w in r.warnings {
                 if !result.warnings.contains(&w) {
                     result.warnings.push(w);
@@ -630,7 +664,7 @@ fn classify_exit(code: Option<i32>, stderr: &str, src: &Path) -> Result<SyncResu
                 "some source files vanished during transfer: {}",
                 tail(stderr)
             )],
-            skipped: Vec::new(),
+            ..SyncResult::default()
         }),
         Some(23) if only_source_side_errors(stderr, src) => {
             let mut skipped = parse_source_errors(stderr, src);
@@ -641,8 +675,8 @@ fn classify_exit(code: Option<i32>, stderr: &str, src: &Path) -> Result<SyncResu
                 ));
             }
             Ok(SyncResult {
-                warnings: Vec::new(),
                 skipped,
+                ..SyncResult::default()
             })
         }
         code => Err(ArchiveError::Rsync {
@@ -949,6 +983,7 @@ mod tests {
                 "--safe-links",
                 "--no-owner",
                 "--no-group",
+                "--stats",
                 "--timeout=60",
                 "--partial-dir=.lt-rsync-partial",
                 "--backup",
@@ -1130,6 +1165,128 @@ mod tests {
         ] {
             assert!(parse_progress(junk).is_none(), "{junk}");
         }
+    }
+
+    /// The `--stats` summaries rsync 3.4 and openrsync print (captured from both).
+    const RSYNC3_STATS: &str = "Number of files: 1,204 (reg: 1,180, dir: 24)
+Number of created files: 3 (reg: 2, dir: 1)
+Number of deleted files: 0
+Number of regular files transferred: 2
+Total file size: 30,500,000 bytes
+Total transferred file size: 305,000 bytes
+Literal data: 305,000 bytes
+Matched data: 0 bytes
+File list size: 0
+Total bytes sent: 305,271
+Total bytes received: 66
+
+sent 305,271 bytes  received 66 bytes  610,674.00 bytes/sec
+total size is 30,500,000  speedup is 99.89";
+    const OPENRSYNC_STATS: &str = "Number of files: 4
+Number of files transferred: 2
+Total file size: 305000 B
+Total transferred file size: 305000 B
+Unmatched data: 305000 B
+Matched data: 0 B
+File list size: 91 B
+Total sent: 305241 B
+Total received: 70 B
+
+sent 305241 bytes  received 70 bytes  145386190 bytes/sec
+total size is 305000  speedup is 1.00";
+
+    fn stats_of(text: &str) -> RunStats {
+        let mut s = RunStats::default();
+        for l in text.lines() {
+            parse_stats_line(l, &mut s);
+        }
+        s
+    }
+
+    #[test]
+    fn stats_parsing() {
+        let full = |b, f, c| RunStats {
+            bytes_transferred: Some(b),
+            files_transferred: Some(f),
+            files_checked: Some(c),
+        };
+        assert_eq!(stats_of(RSYNC3_STATS), full(305_000, 2, 1180));
+        // openrsync counts folders among the files it checked.
+        assert_eq!(stats_of(OPENRSYNC_STATS), full(305_000, 2, 4));
+        // rsync 2.6.
+        assert_eq!(
+            stats_of(
+                "Number of files: 7\nNumber of files transferred: 1\nTotal transferred file size: 12 bytes"
+            ),
+            full(12, 1, 7)
+        );
+        // Progress, file names and garbled numbers say nothing.
+        assert_eq!(
+            stats_of("  100 50%  1.00MB/s 0:00:01\nCapture/a: b.ARW\nNumber of files: lots\n"),
+            RunStats::default()
+        );
+        // Passes add up what they sent; the first pass says what was checked.
+        let two = full(10, 1, 100).then(full(5, 2, 3));
+        assert_eq!(two, full(15, 3, 100));
+        let partial = RunStats {
+            bytes_transferred: Some(7),
+            ..RunStats::default()
+        };
+        assert_eq!(
+            RunStats::default().then(partial).then(RunStats::default()),
+            partial
+        );
+        assert_eq!(
+            RunStats {
+                bytes_transferred: Some(u64::MAX),
+                ..RunStats::default()
+            }
+            .then(partial)
+            .bytes_transferred,
+            Some(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn sync_adds_up_the_stats_of_its_passes() {
+        let t = tempfile::tempdir().unwrap();
+        let p = exe(t.path(), "rsync");
+        let mut fake = FakeRunner::new("openrsync: protocol version 29");
+        fake.lines = OPENRSYNC_STATS.lines().map(str::to_owned).collect();
+        let r = RsyncRunner::detect_from(Arc::new(fake), std::slice::from_ref(&p)).unwrap();
+        let res = r
+            .sync(
+                Path::new("/a"),
+                Path::new("/b"),
+                &[],
+                "x",
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        // Three passes, each reporting the same summary.
+        assert_eq!(
+            res.stats,
+            RunStats {
+                bytes_transferred: Some(915_000),
+                files_transferred: Some(6),
+                files_checked: Some(4),
+            }
+        );
+        // No summary at all (an rsync that prints none): nothing is known.
+        let fake = FakeRunner::new("openrsync: protocol version 29");
+        let r = RsyncRunner::detect_from(Arc::new(fake), std::slice::from_ref(&p)).unwrap();
+        let res = r
+            .sync(
+                Path::new("/a"),
+                Path::new("/b"),
+                &[],
+                "x",
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(res.stats, RunStats::default());
     }
 
     #[test]
