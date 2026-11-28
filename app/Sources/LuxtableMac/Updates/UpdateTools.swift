@@ -79,7 +79,16 @@ public struct UpdateTools: Sendable {
             try p.run()
         },
         reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
-        terminate: { NSApp.terminate(nil) })
+        terminate: {
+            // The update sheet closes with an animation, and AppKit refuses to quit while any
+            // sheet is still attached; wait for it (at most 2 s), then quit.
+            Task { @MainActor in
+                for _ in 0..<40 where NSApp.windows.contains(where: { $0.attachedSheet != nil }) {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                NSApp.terminate(nil)
+            }
+        })
 
     /// `codesign --verify` with the requirement, in every architecture. It runs in codesign's
     /// process, like the other checks: the app never parses the downloaded bundle's code itself.

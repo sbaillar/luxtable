@@ -565,8 +565,10 @@ import Testing
         // A check meanwhile keeps the ready update.
         await u.check(manual: false)
         #expect(u.state == .ready(rel))
+        u.sheetShown = true // Restart Now is clicked in the update sheet
         u.restart()
         #expect(r.system.terminated == 1)
+        #expect(!u.sheetShown, "AppKit refuses to quit while a sheet is open: the sheet closes first")
         #expect(u.relaunchRequested)
         #expect(FileManager.default.fileExists(atPath: r.installed.path), "the running app is never touched")
     }
@@ -574,8 +576,10 @@ import Testing
     @Test func downloadAndRestartQuitsOnceVerified() async throws {
         let r = try await Self.downloadRig()
         defer { try? FileManager.default.removeItem(at: r.support.deletingLastPathComponent()) }
+        r.updater.sheetShown = true
         await r.updater.download(restart: true)
         #expect(r.system.terminated == 1)
+        #expect(!r.updater.sheetShown, "the sheet closes, or the quit is refused")
         #expect(r.updater.relaunchRequested)
     }
 

@@ -386,6 +386,9 @@ public final class Updater {
             return
         }
         relaunchRequested = true
+        // AppKit won't quit while a sheet is open ("termination blocked by modal sheet"),
+        // and Restart Now is clicked in the update sheet: close it first.
+        sheetShown = false
         tools.terminate()
     }
 
