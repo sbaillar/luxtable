@@ -406,6 +406,15 @@
 /* LuxtableUI/Views/Controls/ToolSlider.swift */
 "%@%@ ⌥-drag for fine control, scroll to adjust, click it, then scroll or ←/→ to nudge." = "%@%@ ⌥-drag for fine control, scroll to adjust, click it, then scroll or ←/→ to nudge.";
 
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"%@, %@ file" = "%@, %@ file";
+
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"%@, %@ files" = "%@, %@ files";
+
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"%@, %@ of %@ files" = "%@, %@ of %@ files";
+
 /* LuxtableUI/Views/Optimize/OptimizePanelView.swift */
 "%@, %@ to %@" = "%@, %@ to %@";
 
@@ -1714,6 +1723,9 @@
 /* LuxtableCore/Live/RustArchiveService.swift, LuxtableCore/Tools/ArchiveDisplay.swift */
 "Archive settings not applied" = "Archive settings not applied";
 
+/* LuxtableMac/Views/Archive/ArchiveHistoryView.swift */
+"Archive speed per run" = "Archive speed per run";
+
 /* LuxtableCore/Tools/ArchiveDisplay.swift */
 "Archive switched off" = "Archive switched off";
 
@@ -1839,6 +1851,12 @@
 
 /* LuxtableUI/Views/Tools/DetailPanels.swift */
 "Automatic (from the lens EXIF)" = "Automatic (from the lens EXIF)";
+
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"Avg run" = "Avg run";
+
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"Avg speed" = "Avg speed";
 
 /* LuxtableUI/Views/Controls/HistogramView.swift */
 "B" = "B";
@@ -2974,6 +2992,9 @@
 /* LuxtableCore/Tools/LayerToolSpecs.swift */
 "Darkest" = "Darkest";
 
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"Data sent" = "Data sent";
+
 /* LuxtableMac/Views/Import/ExternalImportSheet.swift */
 "Date Range" = "Date Range";
 
@@ -3550,6 +3571,9 @@
 /* LuxtableMac/Views/Import/ImportSheet.swift */
 "Files already in any session are not copied again" = "Files already in any session are not copied again";
 
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"Files sent" = "Files sent";
+
 /* LuxtableCore/Tools/LayerOps.swift */
 "Fill" = "Fill";
 
@@ -3939,6 +3963,9 @@
 
 /* LuxtableCore/Model/ToolTab.swift */
 "History" = "History";
+
+/* LuxtableMac/Views/Archive/ArchiveHistoryView.swift */
+"History · %@" = "History · %@";
 
 /* LuxtableCore/Tools/SliderSpec.swift */
 "Horizontal" = "Horizontal";
@@ -4432,6 +4459,9 @@
 /* LuxtableCore/Voice/VoiceCommandParser.swift */
 "Last" = "Last";
 
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"Last %lld days" = "Last %lld days";
+
 /* LuxtableMac/Updates/Updater.swift */
 "Last checked %@." = "Last checked %@.";
 
@@ -4782,6 +4812,9 @@
 
 /* LuxtableMac/Views/Export/ExportSheet.swift */
 "Luxtable/Label/Red, Luxtable/Pick, Luxtable/Reject: photo servers such as Immich show them as tags" = "Luxtable/Label/Red, Luxtable/Pick, Luxtable/Reject: photo servers such as Immich show them as tags";
+
+/* LuxtableMac/Views/Archive/ArchiveHistoryView.swift */
+"MB/s" = "MB/s";
 
 /* LuxtableCore/Model/EditState.swift */
 "Magenta" = "Magenta";
@@ -5281,6 +5314,9 @@
 /* LuxtableUI/Views/Tools/LibraryPanels.swift */
 "No albums in this session." = "No albums in this session.";
 
+/* LuxtableMac/Views/Archive/ArchiveHistoryView.swift */
+"No archive runs in this period." = "No archive runs in this period.";
+
 /* LuxtableCore/Tools/ArchiveSettingsModel.swift */
 "No archive target: nothing is archived." = "No archive target: nothing is archived.";
 
@@ -5529,6 +5565,9 @@
 
 /* LuxtableUI/Views/Find/FindViews.swift */
 "Nothing matches." = "Nothing matches.";
+
+/* LuxtableMac/Views/Archive/ArchiveHistoryView.swift */
+"Nothing needed sending in this period." = "Nothing needed sending in this period.";
 
 /* LuxtableCore/CaptureOne/CaptureOneImport.swift, LuxtableCore/Lightroom/LightroomImport.swift */
 "Nothing new apart from the conflicts below." = "Nothing new apart from the conflicts below.";
@@ -6682,6 +6721,9 @@
 /* LuxtableMac/Views/MainWindow.swift */
 "Running with --demo: sample sessions, simulated import and archive. Nothing touches your files." = "Running with --demo: sample sessions, simulated import and archive. Nothing touches your files.";
 
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"Runs" = "Runs";
+
 /* LuxtableMac/Views/Immich/ImmichSettingsView.swift */
 "Same folder on this Mac" = "Same folder on this Mac";
 
@@ -7363,6 +7405,9 @@
 /* LuxtableMac/Views/FamiliarSettingsView.swift */
 "Start in Simple mode: an Auto button, looks and a few easy sliders. Every tool is one switch away (View ▸ Simple Mode)." = "Start in Simple mode: an Auto button, looks and a few easy sliders. Every tool is one switch away (View ▸ Simple Mode).";
 
+/* LuxtableMac/Views/Archive/ArchiveHistoryView.swift */
+"Started" = "Started";
+
 /* LuxtableCore/Voice/VoiceController.swift */
 "Starting voice commands…" = "Starting voice commands…";
 
@@ -7542,6 +7587,9 @@
 
 /* LuxtableCore/Model/IPTCMetadata.swift */
 "Sublocation" = "Sublocation";
+
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"Succeeded" = "Succeeded";
 
 /* LuxtableUI/Views/Search/SearchViews.swift */
 "Suggest Keywords…" = "Suggest Keywords…";
@@ -8802,6 +8850,9 @@
 
 /* LuxtableCore/Live/RustArchiveService.swift */
 "archive target (%@)" = "archive target (%@)";
+
+/* LuxtableCore/Tools/ArchiveDisplay.swift */
+"at %@" = "at %@";
 
 /* LuxtableCore/Browser/EmptyStates.swift */
 "at ISO %@ or less" = "at ISO %@ or less";

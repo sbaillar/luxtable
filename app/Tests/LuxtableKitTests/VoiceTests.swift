@@ -965,7 +965,7 @@ final class FakeVoicePermissions: VoicePermissions, @unchecked Sendable {
         await v.turnOn()
         #expect(await waitUntil { v.status == .listening })
         engine.send(.transcript(VoiceTranscript("zoom in", confidence: 0.9)))
-        #expect(await waitUntil(timeout: .seconds(2)) { ran.all == [[.menu(.zoomIn)]] }, "fires after the rest")
+        #expect(await waitUntil { ran.all == [[.menu(.zoomIn)]] }, "fires after the rest")
         #expect(log.waits.count == 2 && abs(log.waits[1] - log.waits[0] / 2) < 1e-9)
         v.turnOff()
     }

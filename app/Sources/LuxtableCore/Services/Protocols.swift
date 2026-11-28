@@ -535,8 +535,17 @@ public struct ArchiveDetail: Sendable, Equatable {
         public var problems: [String]
         /// The raw error (rsync's output) behind `message`, for "Details".
         public var detail: String?
+        /// What a finished run sent; `nil` for other runs, or when the target couldn't tell.
+        public var bytes: Int64?
+        public var files: Int?
+        /// Entries compared with the archive.
+        public var filesChecked: Int?
         public init(session: String, trigger: String, outcome: String, message: String? = nil, started: Date,
-                    duration: Duration, warnings: [String] = [], problems: [String] = [], detail: String? = nil) {
+                    duration: Duration, warnings: [String] = [], problems: [String] = [], detail: String? = nil,
+                    bytes: Int64? = nil, files: Int? = nil, filesChecked: Int? = nil) {
+            self.bytes = bytes
+            self.files = files
+            self.filesChecked = filesChecked
             self.detail = detail
             self.problems = problems
             self.session = session
@@ -553,13 +562,18 @@ public struct ArchiveDetail: Sendable, Equatable {
     /// e.g. "/opt/homebrew/bin/rsync (rsync 3.5.1)".
     public var rsync: String?
     public var sessions: [Session]
+    /// This launch's recent runs, newest first.
     public var runs: [Run]
+    /// The open sessions' saved runs for this target (kept across launches), oldest first.
+    public var history: [Run]
 
-    public init(targetReason: String? = nil, rsync: String? = nil, sessions: [Session] = [], runs: [Run] = []) {
+    public init(targetReason: String? = nil, rsync: String? = nil, sessions: [Session] = [], runs: [Run] = [],
+                history: [Run] = []) {
         self.targetReason = targetReason
         self.rsync = rsync
         self.sessions = sessions
         self.runs = runs
+        self.history = history
     }
 }
 

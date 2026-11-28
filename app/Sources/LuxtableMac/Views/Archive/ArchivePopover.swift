@@ -2,8 +2,8 @@ import LuxtableCore
 import LuxtableUI
 import SwiftUI
 
-/// Archive details from the toolbar badge: target, per-session status, recent
-/// runs, and "Sync Now".
+/// Archive details from the toolbar badge: target, per-session status, the run
+/// history (speed chart and figures), recent runs, and "Sync Now".
 struct ArchivePopover: View {
     @Bindable var model: AppModel
 
@@ -60,6 +60,10 @@ struct ArchivePopover: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
+            }
+            if let detail = status.detail, !detail.history.isEmpty || !detail.runs.isEmpty {
+                Divider()
+                ArchiveHistoryView(history: detail.history)
             }
             if let runs = status.detail?.runs, !runs.isEmpty {
                 Divider()

@@ -134,6 +134,9 @@
 "%@%@ has no copy in your library. Don’t format the card until they do." = "%@%@在你的图库中没有副本。在它们有副本之前，请不要格式化存储卡。";
 "%@%@ have no copy in your library. Don’t format the card until they do." = "%@%@在你的图库中没有副本。在它们有副本之前，请不要格式化存储卡。";
 "%@%@ ⌥-drag for fine control, scroll to adjust, click it, then scroll or ←/→ to nudge." = "%@%@按住 ⌥ 拖移可精细控制，滚动以调整，点按后滚动或按 ←/→ 微调。";
+"%@, %@ file" = "%1$@，%2$@ 个文件";
+"%@, %@ files" = "%1$@，%2$@ 个文件";
+"%@, %@ of %@ files" = "%1$@，%3$@ 个文件中的 %2$@ 个";
 "%@, %@ to %@" = "%1$@，%2$@ 至 %3$@";
 "%@, %@: %@, by %@, %@" = "%@，%@：%@，由%@，%@";
 "%@, %lld photos" = "%@，%lld 张照片";
@@ -570,6 +573,7 @@
 "Archive sessions automatically" = "自动归档会话";
 "Archive sessions in the background" = "在后台归档会话";
 "Archive settings not applied" = "归档设置未应用";
+"Archive speed per run" = "每次运行的归档速度";
 "Archive switched off" = "归档已关闭";
 "Archive up to date" = "归档已是最新";
 "Archive, Immich, Google Photos" = "归档、Immich、Google Photos";
@@ -612,6 +616,8 @@
 "Auto-apply “%@”" = "自动应用“%@”";
 "Auto: %@" = "自动：%@";
 "Automatic (from the lens EXIF)" = "自动（来自镜头 EXIF）";
+"Avg run" = "平均运行时长";
+"Avg speed" = "平均速度";
 "B" = "B";
 "B %lld" = "B %lld";
 "Back" = "返回";
@@ -990,6 +996,7 @@
 "Darken (–) or lighten (+) the corners, in stops." = "压暗（–）或提亮（+）四角，以档为单位。";
 "Darken or brighten this tonal range." = "压暗或提亮此色调范围。";
 "Darkest" = "最暗";
+"Data sent" = "已发送数据";
 "Date Range" = "日期范围";
 "Dates" = "日期";
 "Daylight" = "日光";
@@ -1182,6 +1189,7 @@
 "File ▸ Export… (⌘E) saves the selected photos with your export recipes. Share… (⌥⌘E), next to Import, sends JPEGs with Messages, Mail or AirDrop." = "“文件”▸“导出…”（⌘E）使用你的导出方案存储所选照片。“导入”旁边的“共享…”（⌥⌘E）可通过“信息”、“邮件”或 AirDrop 发送 JPEG。";
 "Filename" = "文件名";
 "Files already in any session are not copied again" = "已在任何会话中的文件不会再次拷贝";
+"Files sent" = "已发送文件";
 "Fill" = "填充";
 "Fill in at least one field first." = "请先至少填写一个字段。";
 "Film grain strength." = "胶片颗粒强度。";
@@ -1312,6 +1320,7 @@
 "Histogram of the embedded preview (edits aren't rendered yet)" = "内嵌预览的直方图（编辑尚未渲染）";
 "Histogram of the rendered image (red, green, blue, and luminance)" = "渲染图像的直方图（红、绿、蓝和明亮度）";
 "History" = "历史记录";
+"History · %@" = "历史记录 · %@";
 "Horizontal" = "水平";
 "How far the blur takes to reach its full amount." = "模糊达到最大量所需的距离。";
 "How far the glow spreads." = "光晕扩散的范围。";
@@ -1476,6 +1485,7 @@
 "Label “%@” has no Luxtable colour: %@ left unlabelled" = "标签“%@”没有对应的 Luxtable 颜色：%@未加标签";
 "Larger Filmstrip Thumbnails" = "放大胶片显示窗格缩略图";
 "Last" = "最后一张";
+"Last %lld days" = "最近 %lld 天";
 "Last checked %@." = "上次检查时间：%@。";
 "Last photo" = "最后一张照片";
 "Last sync" = "上次同步";
@@ -1593,6 +1603,7 @@
 "Luxtable's own phrase rules" = "Luxtable 自有的短语规则";
 "Luxtable, or nothing yet" = "Luxtable，或暂无";
 "Luxtable/Label/Red, Luxtable/Pick, Luxtable/Reject: photo servers such as Immich show them as tags" = "Luxtable/Label/Red、Luxtable/Pick、Luxtable/Reject：Immich 等照片服务器会将它们显示为标签";
+"MB/s" = "MB/s";
 "Magenta" = "洋红色";
 "Magnifier" = "放大器";
 "Make a folder from any rating, tag, flag, camera, lens, date, ISO or keyword rule" = "根据任意星级、标签、旗标、相机、镜头、日期、ISO 或关键词规则创建文件夹";
@@ -1759,6 +1770,7 @@
 "No adjustments" = "无调整";
 "No adjustments to apply: choose them in Copy’s options" = "没有可应用的调整：请在“拷贝”的选项中选择";
 "No albums in this session." = "此会话中没有相簿。";
+"No archive runs in this period." = "此期间没有归档运行。";
 "No archive target: nothing is archived." = "无归档目标：不会归档任何内容。";
 "No backup copy" = "无备份拷贝";
 "No card" = "无存储卡";
@@ -1842,6 +1854,7 @@
 "Nothing is ever deleted from the card. Eject says whether every file on it has a verified copy in your library." = "绝不会从存储卡中删除任何内容。“推出”会告知其上的每个文件在你的图库中是否都有已验证的副本。";
 "Nothing is granted until you approve it in Settings ▸ Plug-ins." = "在你于“设置”▸“插件”中批准之前，不会授予任何权限。";
 "Nothing matches." = "没有匹配项。";
+"Nothing needed sending in this period." = "此期间没有需要发送的内容。";
 "Nothing new apart from the conflicts below." = "除下方的冲突外，没有新内容。";
 "Nothing new was copied into “%@”." = "没有新内容拷贝到“%@”。";
 "Nothing to apply" = "没有可应用的内容";
@@ -2226,6 +2239,7 @@
 "Rotation and straighten" = "旋转和拉直";
 "Roughness" = "粗糙度";
 "Running with --demo: sample sessions, simulated import and archive. Nothing touches your files." = "正在以 --demo 运行：示例会话，模拟导入和归档。不会改动你的任何文件。";
+"Runs" = "运行次数";
 "Same folder on this Mac" = "与此 Mac 上的文件夹相同";
 "Sample" = "取样";
 "Sat Unify" = "饱和度统一";
@@ -2453,6 +2467,7 @@
 "Start Over" = "重新开始";
 "Start Using Luxtable" = "开始使用 Luxtable";
 "Start in Simple mode: an Auto button, looks and a few easy sliders. Every tool is one switch away (View ▸ Simple Mode)." = "以简单模式开始：一个“自动”按钮、外观和几个简单的滑块。所有工具只需一键切换（“显示”▸“简单模式”）。";
+"Started" = "开始时间";
 "Starting voice commands…" = "正在启动语音命令…";
 "Starts from the best frame and takes, from the others, faces that look better (open eyes first) and areas that are sharper. Nothing that moved is taken." = "从最佳的一帧开始，并从其他帧中选取看起来更好的面部（优先睁眼）和更清晰的区域。不会选取移动过的内容。";
 "State / Province" = "省/州";
@@ -2513,6 +2528,7 @@
 "Subfolder" = "子文件夹";
 "Subject" = "主体";
 "Sublocation" = "子位置";
+"Succeeded" = "成功";
 "Suggest Keywords…" = "建议关键词…";
 "Suggest picks and rejects from sharpness, eyes, and aesthetics. On-device; ⌘Z undoes it." = "根据清晰度、眼睛和美感建议留用和排除。在设备上进行；⌘Z 可撤销。";
 "Suggest picks and rejects on this Mac; ⌘Z undoes it" = "在此 Mac 上建议留用和排除；按 ⌘Z 可撤销";
@@ -2933,6 +2949,7 @@
 "and %lld more folders" = "以及其他 %lld 个文件夹";
 "another process" = "另一个进程";
 "archive target (%@)" = "归档目标（%@）";
+"at %@" = "速度 %@";
 "at ISO %@ or less" = "ISO %@ 或更低";
 "at ISO %@ or more" = "ISO %@ 或更高";
 "at ISO %@–%@" = "ISO %@–%@";

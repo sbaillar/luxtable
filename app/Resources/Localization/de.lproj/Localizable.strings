@@ -134,6 +134,9 @@
 "%@%@ has no copy in your library. Don’t format the card until they do." = "%@%@ hat keine Kopie in deiner Bibliothek. Formatiere die Karte erst, wenn eine vorhanden ist.";
 "%@%@ have no copy in your library. Don’t format the card until they do." = "%@%@ haben keine Kopie in deiner Bibliothek. Formatiere die Karte erst, wenn welche vorhanden sind.";
 "%@%@ ⌥-drag for fine control, scroll to adjust, click it, then scroll or ←/→ to nudge." = "%@%@ ⌥-Ziehen für Feinsteuerung, scrollen zum Anpassen, anklicken und dann scrollen oder ←/→ zum schrittweisen Verschieben.";
+"%@, %@ file" = "%1$@, %2$@ Datei";
+"%@, %@ files" = "%1$@, %2$@ Dateien";
+"%@, %@ of %@ files" = "%1$@, %2$@ von %3$@ Dateien";
 "%@, %@ to %@" = "%1$@, %2$@ auf %3$@";
 "%@, %@: %@, by %@, %@" = "%@, %@: %@, von %@, %@";
 "%@, %lld photos" = "%@, %lld Fotos";
@@ -570,6 +573,7 @@
 "Archive sessions automatically" = "Sessions automatisch archivieren";
 "Archive sessions in the background" = "Sessions im Hintergrund archivieren";
 "Archive settings not applied" = "Archiveinstellungen nicht angewendet";
+"Archive speed per run" = "Archivgeschwindigkeit pro Durchlauf";
 "Archive switched off" = "Archiv ausgeschaltet";
 "Archive up to date" = "Archiv aktuell";
 "Archive, Immich, Google Photos" = "Archiv, Immich, Google Photos";
@@ -612,6 +616,8 @@
 "Auto-apply “%@”" = "„%@“ automatisch anwenden";
 "Auto: %@" = "Automatisch: %@";
 "Automatic (from the lens EXIF)" = "Automatisch (aus den Objektiv-EXIF-Daten)";
+"Avg run" = "Ø Durchlauf";
+"Avg speed" = "Ø Geschwindigkeit";
 "B" = "B";
 "B %lld" = "B %lld";
 "Back" = "Zurück";
@@ -990,6 +996,7 @@
 "Darken (–) or lighten (+) the corners, in stops." = "Ecken abdunkeln (–) oder aufhellen (+), in Blendenstufen.";
 "Darken or brighten this tonal range." = "Diesen Tonwertbereich abdunkeln oder aufhellen.";
 "Darkest" = "Dunkelste";
+"Data sent" = "Gesendete Daten";
 "Date Range" = "Zeitraum";
 "Dates" = "Daten";
 "Daylight" = "Tageslicht";
@@ -1182,6 +1189,7 @@
 "File ▸ Export… (⌘E) saves the selected photos with your export recipes. Share… (⌥⌘E), next to Import, sends JPEGs with Messages, Mail or AirDrop." = "Ablage ▸ Exportieren… (⌘E) sichert die ausgewählten Fotos mit deinen Exportrezepten. Teilen… (⌥⌘E) neben „Importieren“ sendet JPEGs mit Nachrichten, Mail oder AirDrop.";
 "Filename" = "Dateiname";
 "Files already in any session are not copied again" = "Dateien, die bereits in einer Session sind, werden nicht erneut kopiert";
+"Files sent" = "Gesendete Dateien";
 "Fill" = "Füllen";
 "Fill in at least one field first." = "Fülle zuerst mindestens ein Feld aus.";
 "Film grain strength." = "Stärke der Filmkörnung.";
@@ -1312,6 +1320,7 @@
 "Histogram of the embedded preview (edits aren't rendered yet)" = "Histogramm der eingebetteten Vorschau (Bearbeitungen noch nicht gerendert)";
 "Histogram of the rendered image (red, green, blue, and luminance)" = "Histogramm des gerenderten Bilds (Rot, Grün, Blau und Luminanz)";
 "History" = "Verlauf";
+"History · %@" = "Verlauf · %@";
 "Horizontal" = "Horizontal";
 "How far the blur takes to reach its full amount." = "Wie weit die Unschärfe braucht, bis sie ihre volle Stärke erreicht.";
 "How far the glow spreads." = "Wie weit sich das Leuchten ausbreitet.";
@@ -1476,6 +1485,7 @@
 "Label “%@” has no Luxtable colour: %@ left unlabelled" = "Etikett „%@“ hat keine Luxtable-Farbe: %@ ohne Etikett gelassen";
 "Larger Filmstrip Thumbnails" = "Größere Filmstreifen-Miniaturen";
 "Last" = "Letztes";
+"Last %lld days" = "Letzte %lld Tage";
 "Last checked %@." = "Zuletzt geprüft: %@.";
 "Last photo" = "Letztes Foto";
 "Last sync" = "Letzter Abgleich";
@@ -1593,6 +1603,7 @@
 "Luxtable's own phrase rules" = "Luxtables eigene Satzregeln";
 "Luxtable, or nothing yet" = "Luxtable, oder noch nichts";
 "Luxtable/Label/Red, Luxtable/Pick, Luxtable/Reject: photo servers such as Immich show them as tags" = "Luxtable/Label/Red, Luxtable/Pick, Luxtable/Reject: Fotoserver wie Immich zeigen sie als Tags an";
+"MB/s" = "MB/s";
 "Magenta" = "Magenta";
 "Magnifier" = "Lupe";
 "Make a folder from any rating, tag, flag, camera, lens, date, ISO or keyword rule" = "Einen Ordner aus beliebigen Regeln zu Bewertung, Farbmarkierung, Markierung, Kamera, Objektiv, Datum, ISO oder Stichwort erstellen";
@@ -1759,6 +1770,7 @@
 "No adjustments" = "Keine Anpassungen";
 "No adjustments to apply: choose them in Copy’s options" = "Keine Anpassungen zum Anwenden: Wähle sie in den Optionen von „Kopieren“ aus";
 "No albums in this session." = "Keine Alben in dieser Session.";
+"No archive runs in this period." = "Keine Archivdurchläufe in diesem Zeitraum.";
 "No archive target: nothing is archived." = "Kein Archivziel: Nichts wird archiviert.";
 "No backup copy" = "Keine Sicherungskopie";
 "No card" = "Keine Karte";
@@ -1842,6 +1854,7 @@
 "Nothing is ever deleted from the card. Eject says whether every file on it has a verified copy in your library." = "Von der Karte wird niemals etwas gelöscht. „Auswerfen“ zeigt an, ob jede Datei darauf eine verifizierte Kopie in deiner Bibliothek hat.";
 "Nothing is granted until you approve it in Settings ▸ Plug-ins." = "Nichts wird gewährt, bis du es unter Einstellungen ▸ Plug-ins freigibst.";
 "Nothing matches." = "Keine Treffer.";
+"Nothing needed sending in this period." = "In diesem Zeitraum musste nichts gesendet werden.";
 "Nothing new apart from the conflicts below." = "Nichts Neues außer den Konflikten unten.";
 "Nothing new was copied into “%@”." = "Nichts Neues wurde nach „%@“ kopiert.";
 "Nothing to apply" = "Nichts anzuwenden";
@@ -2226,6 +2239,7 @@
 "Rotation and straighten" = "Drehen und Ausrichten";
 "Roughness" = "Rauheit";
 "Running with --demo: sample sessions, simulated import and archive. Nothing touches your files." = "Läuft mit --demo: Beispiel-Sessions, simulierter Import und simuliertes Archiv. Deine Dateien bleiben unberührt.";
+"Runs" = "Durchläufe";
 "Same folder on this Mac" = "Gleicher Ordner auf diesem Mac";
 "Sample" = "Probe";
 "Sat Unify" = "Sättigung angleichen";
@@ -2453,6 +2467,7 @@
 "Start Over" = "Neu beginnen";
 "Start Using Luxtable" = "Luxtable verwenden";
 "Start in Simple mode: an Auto button, looks and a few easy sliders. Every tool is one switch away (View ▸ Simple Mode)." = "Starte im einfachen Modus: eine Auto-Taste, Looks und ein paar einfache Regler. Alle Werkzeuge sind nur einen Schalter entfernt (Darstellung ▸ Einfacher Modus).";
+"Started" = "Gestartet";
 "Starting voice commands…" = "Sprachbefehle werden gestartet…";
 "Starts from the best frame and takes, from the others, faces that look better (open eyes first) and areas that are sharper. Nothing that moved is taken." = "Beginnt mit dem besten Bild und übernimmt aus den anderen Gesichter, die besser aussehen (zuerst offene Augen), und schärfere Bereiche. Nichts, was sich bewegt hat, wird übernommen.";
 "State / Province" = "Bundesland/Kanton";
@@ -2513,6 +2528,7 @@
 "Subfolder" = "Unterordner";
 "Subject" = "Motiv";
 "Sublocation" = "Ortsdetail";
+"Succeeded" = "Erfolgreich";
 "Suggest Keywords…" = "Stichwörter vorschlagen…";
 "Suggest picks and rejects from sharpness, eyes, and aesthetics. On-device; ⌘Z undoes it." = "Auswahl und Ablehnungen anhand von Schärfe, Augen und Ästhetik vorschlagen. Auf dem Gerät; ⌘Z widerruft es.";
 "Suggest picks and rejects on this Mac; ⌘Z undoes it" = "Auswahl und Ablehnungen auf diesem Mac vorschlagen; ⌘Z widerruft es";
@@ -2933,6 +2949,7 @@
 "and %lld more folders" = "und %lld weitere Ordner";
 "another process" = "ein anderer Prozess";
 "archive target (%@)" = "Archivziel (%@)";
+"at %@" = "mit %@";
 "at ISO %@ or less" = "bei ISO %@ oder weniger";
 "at ISO %@ or more" = "bei ISO %@ oder mehr";
 "at ISO %@–%@" = "bei ISO %@–%@";

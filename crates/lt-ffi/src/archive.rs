@@ -42,6 +42,10 @@
 //!   local folder.
 //! - [`ArchiveManager::shutdown`] cancels a running rsync (the child is
 //!   killed) and waits a bounded time.
+//! - Every run that ran (not "busy") is also saved in its session's store
+//!   (`history`: `.lt/archive-history.json`, last 200 runs, with what each
+//!   sent); [`ArchiveOverview::history`] merges the registered sessions' saved
+//!   runs for the current target, for the popover's chart and figures.
 
 use std::collections::{HashSet, VecDeque};
 use std::io;
@@ -539,7 +543,7 @@ pub struct SessionArchiveStatus {
 }
 
 /// One archive attempt (most recent first in [`ArchiveOverview::runs`]).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct ArchiveRun {
     pub session: String,
     /// "interval" | "changes" | "on demand" | "session closed"
@@ -557,6 +561,16 @@ pub struct ArchiveRun {
     pub warnings: Vec<String>,
     /// Items not archived by this run (`"<path>: <reason>"`).
     pub problems: Vec<String>,
+    /// What the run sent (see [`lt_archive::RunStats`]): known for a run that
+    /// finished (succeeded or incomplete), `None` otherwise or when the
+    /// destination couldn't tell.
+    #[uniffi(default = None)]
+    pub bytes_transferred: Option<u64>,
+    #[uniffi(default = None)]
+    pub files_transferred: Option<u64>,
+    /// Entries compared with the archive (openrsync counts folders too).
+    #[uniffi(default = None)]
+    pub files_checked: Option<u64>,
 }
 
 /// Everything the archive badge and popover show.
@@ -569,6 +583,11 @@ pub struct ArchiveOverview {
     pub rsync_error: Option<String>,
     pub sessions: Vec<SessionArchiveStatus>,
     pub runs: Vec<ArchiveRun>,
+    /// The registered sessions' saved run history for the current target (kept
+    /// across launches, see `history`), oldest first. Its runs carry no
+    /// warnings, problems or raw detail: it is for figures and the chart.
+    #[uniffi(default = [])]
+    pub history: Vec<ArchiveRun>,
 }
 
 // ---------------------------------------------------------- session identity ---
@@ -977,6 +996,8 @@ struct Entry {
     store: PathBuf,
     /// The last result, as saved in the store (archivable sessions only).
     saved: Arc<Mutex<SavedState>>,
+    /// Its saved runs (`history`), oldest first.
+    history: Arc<Mutex<Vec<HistoryRun>>>,
 }
 
 impl Entry {
@@ -1118,6 +1139,7 @@ struct RunJob {
     not_responding: Arc<AtomicBool>,
     store: PathBuf,
     saved: Arc<Mutex<SavedState>>,
+    history: Arc<Mutex<Vec<HistoryRun>>>,
 }
 
 impl RunJob {
@@ -1322,6 +1344,7 @@ impl Inner {
             self.clock.clone(),
             target.clone(),
         ));
+        let mut history = Vec::new();
         let saved = if source.is_ok() {
             // N1: what an earlier launch left. Changes it never archived stay
             // pending; a failed last run, changes left, or an archive made
@@ -1332,6 +1355,7 @@ impl Inner {
             // A duplicated session folder carries the original's identity and its
             // "archived" state. The copy is a session of its own that nothing
             // archived yet: say so, and archive it (into its own folder).
+            // Its run history is the original's too: it starts its own.
             if archived_before && self.is_copy(&store) {
                 saved = SavedState {
                     target: target.clone(),
@@ -1339,6 +1363,9 @@ impl Inner {
                     ..SavedState::default()
                 };
                 saved.save(&store);
+                history::save(&store, &[]);
+            } else {
+                history = history::load(&store);
             }
             scheduler.note_changes(saved.pending);
             if !saved.clean()
@@ -1362,6 +1389,7 @@ impl Inner {
             not_responding: Arc::default(),
             store,
             saved: Arc::new(Mutex::new(saved)),
+            history: Arc::new(Mutex::new(history)),
         }
     }
 
@@ -1621,11 +1649,8 @@ impl Inner {
                 .into(),
                 outcome: "busy".into(),
                 message: Some("another archive run is using the target".into()),
-                detail: None,
                 started_ms: ms(self.clock.wall()),
-                duration_ms: 0,
-                warnings: vec![],
-                problems: vec![],
+                ..ArchiveRun::default()
             });
             return;
         };
@@ -1645,6 +1670,7 @@ impl Inner {
             not_responding: e.not_responding.clone(),
             store: e.store.clone(),
             saved: e.saved.clone(),
+            history: e.history.clone(),
         };
         // rsync is detected once (a local `rsync --version`), so the watchdog
         // knows whether silence means trouble.
@@ -1690,6 +1716,7 @@ impl Inner {
         let (originals, rejected) = job.handle.original_counts().unwrap_or_default();
         let excluded = if archive_rejected { 0 } else { rejected };
         let mut claimed_at: Option<(Arc<dyn Destination>, lt_archive::ClaimedDest)> = None;
+        let mut stats = lt_archive::RunStats::default();
         let mut result = (|| -> Result<(), ArchiveError> {
             let dest = self.destination()?;
             let store = PathBuf::from(job.handle.root().unwrap_or_default());
@@ -1744,6 +1771,7 @@ impl Inner {
             );
             *lock(&job.progress) = None;
             let out = out?;
+            stats = out.stats;
             warnings = out.warnings;
             if out.problems.is_empty() {
                 Ok(())
@@ -1793,7 +1821,9 @@ impl Inner {
             RunRecord::Busy(_) => ("busy", None, None, vec![]),
             RunRecord::Cancelled(_) => ("cancelled", None, None, vec![]),
         };
-        self.record(ArchiveRun {
+        // What it sent is only known for a run that finished.
+        let finished = matches!(outcome, "succeeded" | "incomplete");
+        let run = ArchiveRun {
             session: job.name,
             trigger: trigger_name(trigger).into(),
             outcome: outcome.into(),
@@ -1803,7 +1833,14 @@ impl Inner {
             duration_ms: dur_ms(self.clock.monotonic().saturating_sub(t0)),
             warnings,
             problems,
-        });
+            bytes_transferred: stats.bytes_transferred.filter(|_| finished),
+            files_transferred: stats.files_transferred.filter(|_| finished),
+            files_checked: stats.files_checked.filter(|_| finished),
+        };
+        if let Some(saved) = HistoryRun::new(&run, &job.root.to_string_lossy()) {
+            history::record(&job.store, &mut lock(&job.history), saved);
+        }
+        self.record(run);
     }
 
     /// The watchdog: reap a finished run; detach one that stopped responding
@@ -1875,11 +1912,9 @@ impl Inner {
             trigger: trigger_name(a.trigger).into(),
             outcome: "not responding".into(),
             message: Some(reason),
-            detail: None,
             started_ms: ms(a.started_wall),
             duration_ms: dur_ms(now.saturating_sub(a.started)),
-            warnings: vec![],
-            problems: vec![],
+            ..ArchiveRun::default()
         });
     }
 
@@ -1940,6 +1975,18 @@ impl Inner {
                 }
             })
             .collect();
+        let target_key = lock(&self.cfg).target_key();
+        let mut history: Vec<ArchiveRun> = lock(&self.entries)
+            .iter()
+            .flat_map(|e| {
+                lock(&e.history)
+                    .iter()
+                    .filter(|r| r.target == target_key)
+                    .map(HistoryRun::to_run)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        history.sort_by_key(|r| r.started_ms);
         ArchiveOverview {
             enabled,
             target,
@@ -1947,6 +1994,7 @@ impl Inner {
             rsync_error,
             sessions,
             runs: lock(&self.runs).iter().cloned().collect(),
+            history,
         }
     }
 }
@@ -2189,6 +2237,9 @@ impl Drop for ArchiveManager {
         self.inner.poke();
     }
 }
+
+mod history;
+use history::HistoryRun;
 
 #[cfg(test)]
 mod tests;

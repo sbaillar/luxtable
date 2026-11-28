@@ -23,7 +23,9 @@ pub mod rsync;
 pub mod scheduler;
 pub mod target;
 
-pub use archiver::{ArchiveOutcome, Archiver, SNAPSHOT_REL, Snapshotter, TRASH_DIR, prune_trash};
+pub use archiver::{
+    ArchiveOutcome, Archiver, RunStats, SNAPSHOT_REL, Snapshotter, TRASH_DIR, prune_trash,
+};
 pub use dest::{Destination, DestinationKind, FolderDestination, SessionSource};
 pub use object::{ObjectDestination, ObjectStoreConfig};
 pub use rsync::{

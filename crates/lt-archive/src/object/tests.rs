@@ -79,6 +79,7 @@ fn keys(s3: &MockS3) -> Vec<String> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one session through four runs, what each sent
 fn put_skip_and_replace_with_trash() {
     let t = tempfile::tempdir().unwrap();
     let dir = session(t.path(), "Iceland");
@@ -89,6 +90,13 @@ fn put_skip_and_replace_with_trash() {
     assert_eq!(out.dest, PathBuf::from("s3://photos/luxtable/Iceland"));
     assert!(out.backup_dir.starts_with(".lt-archive-trash/"));
     assert_eq!(out.snapshot, Some(dir.join(SNAPSHOT_REL)));
+    let stats = |bytes, files| RunStats {
+        bytes_transferred: Some(bytes),
+        files_transferred: Some(files),
+        files_checked: Some(5),
+    };
+    // edits.json, the snapshot, the original, its XMP and the developed copy.
+    assert_eq!(out.stats, stats(2 + 8 + 3000 + 6 + 4, 5));
     assert_eq!(
         keys(&s3),
         [
@@ -124,7 +132,8 @@ fn put_skip_and_replace_with_trash() {
         let s = s3.state();
         (heads(&s, ".ARW"), heads(&s, "snapshot.db"))
     };
-    run(&d, &source(&dir), "aaaa1111bbbb2222").unwrap();
+    let out = run(&d, &source(&dir), "aaaa1111bbbb2222").unwrap();
+    assert_eq!(out.stats, stats(0, 0), "checked, nothing sent");
     {
         let s = s3.state();
         // Nothing is sent: the snapshot was rewritten (new mtime) with the same
@@ -144,16 +153,22 @@ fn put_skip_and_replace_with_trash() {
         }
     }
     let puts = s3.state().count("PUT", "");
-    run(&d, &source(&dir), "aaaa1111bbbb2222").unwrap();
+    let out = run(&d, &source(&dir), "aaaa1111bbbb2222").unwrap();
     assert_eq!(
         s3.state().count("PUT", ""),
         puts,
         "the hashes match: nothing sent"
     );
+    assert_eq!(
+        out.stats,
+        stats(0, 0),
+        "a matching hash is not counted as sent"
+    );
 
     // Same size, new content: the old one goes to the trash first.
     write(&dir.join("Capture/DSC0001.ARW.xmp"), b"<XMP/>");
     let out = run(&d, &source(&dir), "aaaa1111bbbb2222").unwrap();
+    assert_eq!(out.stats, stats(6, 1));
     let s = s3.state();
     let trash = format!(
         "luxtable/{}/Iceland/Capture/DSC0001.ARW.xmp",

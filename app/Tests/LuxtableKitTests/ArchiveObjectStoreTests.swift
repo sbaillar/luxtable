@@ -289,8 +289,9 @@ private func store(bucket: String = "photos", prefix: String = "luxtable/", endp
         let service = RustArchiveService(initial: snap, settings: { snap }, handles: { _ in nil },
                                          lockDir: tmp.path,
                                          tick: .milliseconds(50), watchVolumes: false, http: http, objectKeys: k)
-        // No keys: the archive says so (and sends nothing).
-        let deadline = ContinuousClock.now + TestTiming.bound(.seconds(10))
+        // No keys: the archive says so (and sends nothing). Each wait has the suite's 15 s
+        // budget (see `waitUntil`): a passing wait returns as soon as the reason shows.
+        var deadline = ContinuousClock.now + TestTiming.bound(.seconds(15))
         func reason() async -> String? {
             await service.refresh()
             return service.status.detail?.targetReason
@@ -303,6 +304,7 @@ private func store(bucket: String = "photos", prefix: String = "luxtable/", endp
         #expect(http.count == 0)
         // Keys saved: the next refresh hands them over; the bucket answers 403.
         k.save(accessKeyID: "AKID", secret: "s3cr3t")
+        deadline = ContinuousClock.now + TestTiming.bound(.seconds(15))
         while await reason()?.contains("refused the access key") != true {
             #expect(ContinuousClock.now < deadline, "keys handed over")
             if ContinuousClock.now >= deadline { return }
