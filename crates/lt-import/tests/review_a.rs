@@ -41,7 +41,9 @@ fn used(root: &Path) -> u64 {
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(&d).unwrap().flatten() {
-            let m = e.metadata().unwrap();
+            // Another copy thread can rename or remove its `.partial` between
+            // the listing and this call: a file that is gone holds no bytes.
+            let Ok(m) = e.metadata() else { continue };
             if m.is_dir() {
                 stack.push(e.path());
             } else {
