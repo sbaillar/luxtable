@@ -7876,6 +7876,9 @@
 /* LuxtableCore/Import/ImportReport.swift */
 "The import into “%@” didn’t finish: 1 file verified, %lld left. " = "The import into “%@” didn’t finish: 1 file verified, %lld left. ";
 
+/* LuxtableCore/Live/RawlerHelper.swift */
+"The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW." = "The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW.";
+
 /* LuxtableCore/Tools/ArchiveSettingsModel.swift */
 "The keys couldn't be removed from your Keychain." = "The keys couldn't be removed from your Keychain.";
 

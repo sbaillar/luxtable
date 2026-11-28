@@ -65,8 +65,15 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 REMAP="--remap-path-prefix=$HOME=/home --remap-path-prefix=$HOME/.cargo/registry/src=/registry"
 REMAP="$REMAP --remap-path-prefix=$HOME/.rustup=/rustup --remap-path-prefix=$ROOT=/src"
 
-log "cargo build --release -p lt-ffi"
-RUSTFLAGS="${RUSTFLAGS:-} $REMAP" cargo build --locked --release -p lt-ffi --quiet
+# Development overrides in the core (LT_RAWLER_HELPER names the helper to run) are built in
+# only when asked: scripts/test-app.sh, and app builds made with LT_DEV_TOOLS=1. The app
+# as released has none (crates/lt-ffi/Cargo.toml, `dev-overrides`).
+FEATURES=""
+[[ "${LT_DEV_TOOLS:-}" == 1 ]] && FEATURES="--features dev-overrides"
+
+log "cargo build --release -p lt-ffi $FEATURES"
+# shellcheck disable=SC2086 # FEATURES is zero or two words
+RUSTFLAGS="${RUSTFLAGS:-} $REMAP" cargo build --locked --release -p lt-ffi --quiet $FEATURES
 
 # Keep the bindgen binary in its own target dir: building it enables uniffi's
 # `cli` feature, which would otherwise invalidate the release library each time.

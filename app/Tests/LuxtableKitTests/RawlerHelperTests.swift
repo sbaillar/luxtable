@@ -28,12 +28,18 @@ import Testing
     final class Core: @unchecked Sendable {
         private let lock = NSLock()
         private var _paths: [String?] = []
+        private var _stamps: [HelperStamp?] = []
         let fails: Bool
         init(fails: Bool = false) { self.fails = fails }
         var paths: [String?] { lock.withLock { _paths } }
+        /// The stamp handed over with each path (the file that was hashed).
+        var stamps: [HelperStamp?] { lock.withLock { _stamps } }
 
-        func use(_ path: String?) throws -> String? {
-            lock.withLock { _paths.append(path) }
+        func use(_ path: String?, _ stamp: HelperStamp? = nil) throws -> String? {
+            lock.withLock {
+                _paths.append(path)
+                _stamps.append(stamp)
+            }
             if fails, path != nil { throw RawlerHelperError(message: "it doesn’t run") }
             return path == nil ? nil : "0.8.0"
         }
@@ -55,7 +61,58 @@ import Testing
 
     static func helper(root: URL, core: Core, downloader: any ModelDownloader = Serves(data: program),
                        sha: String? = nil) throws -> RawlerHelper {
-        RawlerHelper(root: root, release: try release(sha: sha), downloader: downloader, use: { try core.use($0) })
+        RawlerHelper(root: root, release: try release(sha: sha), downloader: downloader, use: { try core.use($0, $1) })
+    }
+
+    /// The helper is checked against the pinned hash again at every launch: one that was
+    /// replaced in the support folder since it was installed is never handed to the core.
+    @Test func aHelperReplacedAfterInstallIsNotUsedAtTheNextLaunch() async throws {
+        let root = Self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installed = try Self.helper(root: root, core: Core())
+        try await installed.download()
+        // Another program puts its own file there (the same length, even).
+        var other = Self.program
+        other[other.count - 1] = UInt8(ascii: "#")
+        try other.write(to: installed.executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installed.executable.path)
+
+        let core = Core()
+        let next = try Self.helper(root: root, core: core)
+        next.activate()
+        guard case .failed(let why) = next.state else { Issue.record("\(next.state)"); return }
+        #expect(why.contains("isn’t the one this version of Luxtable uses"))
+        #expect(core.paths.compactMap { $0 }.isEmpty, "the core is never told to run it")
+        #expect(core.paths == [nil], "and stops using a helper")
+        // A link to the right file, or a file of another length, is not it either.
+        let real = root.appendingPathComponent("real")
+        try Self.program.write(to: real)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: real.path)
+        try FileManager.default.removeItem(at: next.executable)
+        try FileManager.default.createSymbolicLink(at: next.executable, withDestinationURL: real)
+        next.activate()
+        #expect(next.state == .failed(why))
+        try FileManager.default.removeItem(at: next.executable)
+        try (Self.program + Data("x".utf8)).write(to: next.executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: next.executable.path)
+        next.activate()
+        #expect(next.state == .failed(why))
+        #expect(core.paths.compactMap { $0 }.isEmpty)
+    }
+
+    /// What the core gets with the path is the stamp of the very file that was hashed.
+    @Test func theCoreIsGivenTheStampOfTheFileThatWasChecked() async throws {
+        let root = Self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = Core()
+        let h = try Self.helper(root: root, core: core)
+        try await h.download()
+        var st = stat()
+        #expect(lstat(h.executable.path, &st) == 0)
+        let stamp = try #require(core.stamps.last ?? nil)
+        #expect(stamp == RawlerHelper.stamp(st))
+        #expect(stamp.size == UInt64(Self.program.count) && stamp.inode == UInt64(st.st_ino))
+        #expect(try RawlerHelper.checked(h.executable, against: h.release) == stamp)
     }
 
     @Test func downloadInstallsAnExecutableAndUsesIt() async throws {
@@ -141,18 +198,32 @@ import Testing
         guard let built = LaunchEnvironment.value("LT_RAWLER_HELPER"), !built.isEmpty else { return }
         let root = Self.root()
         defer { try? FileManager.default.removeItem(at: root) }
-        let h = RawlerHelper(root: root)
+        let size = try #require(try FileManager.default.attributesOfItem(atPath: built)[.size] as? NSNumber)
+        // Pinned to the helper this run built (the released one is another build).
+        let release = RawlerHelper.Release(url: RawlerHelper.release.url, sha256: try ModelFiles.sha256(of: URL(fileURLWithPath: built)),
+                                           size: size.int64Value)
+        let h = RawlerHelper(root: root, release: release)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: built), to: h.executable)
         h.activate()
         guard case .installed(let v) = h.state else { Issue.record("\(h.state)"); return }
         #expect(!v.isEmpty)
+        // The released pin is not this build's helper: the default helper refuses it.
+        let pinned = RawlerHelper(root: root)
+        pinned.activate()
+        guard case .failed = pinned.state else { Issue.record("\(pinned.state)"); return }
         h.remove() // back to the environment's helper
         // Something that isn't a helper is refused, and the one in use stays.
         let bogus = root.appendingPathComponent("bogus")
         try Data("#!/bin/sh\nexit 1\n".utf8).write(to: bogus)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bogus.path)
-        #expect(throws: DsError.self) { try setRawlerHelper(path: bogus.path) }
+        #expect(throws: DsError.self) { try setRawlerHelper(path: bogus.path, stamp: nil) }
+        // A stamp that isn't the file's (it was swapped after the check): refused before it runs.
+        let copy = root.appendingPathComponent("copy")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: built), to: copy)
+        var stale = try RawlerHelper.checked(copy, against: release)
+        stale.changedNs -= 1
+        #expect(throws: DsError.self) { try setRawlerHelper(path: copy.path, stamp: stale) }
     }
 
     @Test func theViewerOffersTheHelperOnlyWhenItIsWhatsMissing() {

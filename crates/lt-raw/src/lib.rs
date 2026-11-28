@@ -33,6 +33,7 @@ mod error;
 mod fallback;
 mod guard;
 pub mod helper;
+mod helper_pin;
 mod meta;
 mod native;
 mod preview;
@@ -55,6 +56,7 @@ use rawler::rawsource::RawSource;
 pub use dng::{DngMeta, write_linear_dng};
 pub use error::RawError;
 pub use helper::{rawler_helper, set_rawler_helper};
+pub use helper_pin::{HelperStamp, pin_rawler_helper};
 pub use meta::{CaptureTime, GpsPosition, ImageMeta, NormPoint, Rational, filename_sequence};
 pub use preview::EmbeddedPreview;
 

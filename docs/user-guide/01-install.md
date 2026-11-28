@@ -73,7 +73,7 @@ macOS asks before Luxtable can read removable volumes, network volumes or folder
 
 Luxtable's own decoders read DNG (including iPhone ProRAW), Sony ARW, Canon CR2, Nikon NEF and Pentax PEF. Most other RAW formats, and the camera data that ARW, NEF and CR2 files need to develop, come from the optional **RAW helper**, a separate program you install only if you need it. Without it, those photos import and cull from their embedded previews, and HDR and panorama merges aren't available.
 
-Open **Settings ▸ RAW ▸ Download RAW Helper**, or click **Get RAW Helper** on a photo that needs it. Luxtable checks the download against the fingerprint built into the app before it installs it. **Remove RAW Helper**, in the same place, takes it out again.
+Open **Settings ▸ RAW ▸ Download RAW Helper**, or click **Get RAW Helper** on a photo that needs it. Luxtable checks the download against the fingerprint built into the app before it installs it, and checks the installed helper against it again every time it starts: a helper that was changed or replaced is not used, and Settings ▸ RAW says so (download it again there). **Remove RAW Helper**, in the same place, takes it out again.
 
 ## Updates
 

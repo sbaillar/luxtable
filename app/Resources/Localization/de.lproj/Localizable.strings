@@ -2624,6 +2624,7 @@
 "The import didn’t report back. Nothing was deleted from the card; import again to continue." = "Der Import hat sich nicht zurückgemeldet. Nichts wurde von der Karte gelöscht; importiere erneut, um fortzufahren.";
 "The import into “%@” didn’t finish: %lld files verified, %lld left. " = "Der Import in „%@“ wurde nicht abgeschlossen: %lld Dateien verifiziert, %lld übrig. ";
 "The import into “%@” didn’t finish: 1 file verified, %lld left. " = "Der Import in „%@“ wurde nicht abgeschlossen: 1 Datei verifiziert, %lld übrig. ";
+"The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW." = "Der installierte RAW-Helfer ist nicht der, den diese Version von Luxtable verwendet. Lade ihn unter Einstellungen ▸ RAW erneut.";
 "The keys couldn't be removed from your Keychain." = "Die Schlüssel konnten nicht aus deinem Schlüsselbund entfernt werden.";
 "The keys couldn't be saved in the Keychain." = "Die Schlüssel konnten nicht im Schlüsselbund gesichert werden.";
 "The keys were removed from your Keychain." = "Die Schlüssel wurden aus deinem Schlüsselbund entfernt.";

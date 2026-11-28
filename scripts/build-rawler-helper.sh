@@ -52,5 +52,7 @@ if [[ "$MODE" == --install ]]; then
   mkdir -p "$DEST"
   /bin/cp -f "$ASSET" "$DEST/luxtable-rawler.new"
   /bin/mv -f "$DEST/luxtable-rawler.new" "$DEST/luxtable-rawler"
-  echo "installed $DEST/luxtable-rawler (Luxtable uses it from its next launch)"
+  echo "installed $DEST/luxtable-rawler"
+  echo "Luxtable uses it from its next launch when its sha256 is the one RawlerHelper.swift pins"
+  echo "(crates/lt-rawler/README.md, Installing)."
 fi

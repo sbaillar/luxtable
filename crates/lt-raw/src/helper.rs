@@ -67,14 +67,28 @@ pub fn set_rawler_helper(path: Option<PathBuf>) {
     crate::cameras::clear_helper_cache();
 }
 
-/// The helper in use: the one set with [`set_rawler_helper`], else [`HELPER_ENV`].
+/// The helper in use: the one set with [`set_rawler_helper`], else [`HELPER_ENV`] in a
+/// build with the `helper-env` feature (tests, development, the `lt-remote` CLI). The
+/// app as released has no such feature: it runs the helper it checked, never one its
+/// environment names.
 pub fn rawler_helper() -> Option<PathBuf> {
-    CONFIGURED
+    let set = CONFIGURED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .or_else(|| lt_core::env::var_os(HELPER_ENV).map(PathBuf::from))
-        .filter(|p| !p.as_os_str().is_empty())
+        .clone();
+    helper_from(set, || lt_core::env::var_os(HELPER_ENV))
+}
+
+/// `set`, else (with `helper-env`) what `env` names; an empty path is none.
+fn helper_from(
+    set: Option<PathBuf>,
+    env: impl FnOnce() -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    #[cfg(feature = "helper-env")]
+    let set = set.or_else(|| env().map(PathBuf::from));
+    #[cfg(not(feature = "helper-env"))]
+    let _ = env;
+    set.filter(|p| !p.as_os_str().is_empty())
 }
 
 /// What a working helper says about itself.
@@ -184,6 +198,7 @@ pub(crate) struct Process(pub(crate) PathBuf);
 
 impl Transport for Process {
     fn call(&self, args: &[&str], input: Input) -> Result<Vec<u8>, RawError> {
+        crate::helper_pin::unchanged(&self.0).map_err(|why| not_available(&why))?;
         let mut child = Command::new(&self.0)
             .args(args)
             .stdin(input.stdio())
@@ -1048,8 +1063,26 @@ mod tests {
         set_rawler_helper(None);
         assert_eq!(
             rawler_helper(),
-            lt_core::env::var_os(HELPER_ENV).map(PathBuf::from)
+            helper_from(None, || lt_core::env::var_os(HELPER_ENV))
         );
+    }
+
+    #[test]
+    fn the_environment_names_a_helper_only_with_the_feature() {
+        let env = || Some(std::ffi::OsString::from("/env/luxtable-rawler"));
+        let named = helper_from(None, env);
+        if cfg!(feature = "helper-env") {
+            assert_eq!(named, Some(PathBuf::from("/env/luxtable-rawler")));
+        } else {
+            assert_eq!(
+                named, None,
+                "a released build never runs what its environment names"
+            );
+        }
+        // Either way the one that was set wins, and an empty path is none.
+        let set = Some(PathBuf::from("/set/luxtable-rawler"));
+        assert_eq!(helper_from(set.clone(), env), set);
+        assert_eq!(helper_from(Some(PathBuf::new()), env), None);
     }
 
     #[test]

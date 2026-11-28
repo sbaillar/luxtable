@@ -2624,6 +2624,7 @@
 "The import didn’t report back. Nothing was deleted from the card; import again to continue." = "导入未返回结果。未从存储卡中删除任何内容；再次导入即可继续。";
 "The import into “%@” didn’t finish: %lld files verified, %lld left. " = "导入到“%@”未完成：已验证 %lld 个文件，剩余 %lld 个。 ";
 "The import into “%@” didn’t finish: 1 file verified, %lld left. " = "导入到“%@”未完成：已验证 1 个文件，剩余 %lld 个。 ";
+"The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW." = "已安装的 RAW 助手不是此版本 Luxtable 使用的版本。请在“设置”▸“RAW”中重新下载。";
 "The keys couldn't be removed from your Keychain." = "无法从你的钥匙串中移除密钥。";
 "The keys couldn't be saved in the Keychain." = "无法将密钥存储到钥匙串中。";
 "The keys were removed from your Keychain." = "密钥已从你的钥匙串中移除。";

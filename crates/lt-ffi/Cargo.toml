@@ -24,6 +24,9 @@ bindgen = ["uniffi/cli"]
 # Links the LGPL rawler fallback into lt-raw (docs/RAWDEC.md). Luxtable.app leaves it
 # out and runs the separate rawler helper (crates/lt-rawler) when the user installs it.
 rawler = ["lt-raw/rawler"]
+# Development overrides (`LT_RAWLER_HELPER`): on for the Swift tests and for builds made
+# with LT_DEV_TOOLS=1, never in a released app (scripts/ffi.sh, scripts/build-app.sh).
+dev-overrides = ["lt-raw/helper-env"]
 
 [dependencies]
 lt-core.workspace = true

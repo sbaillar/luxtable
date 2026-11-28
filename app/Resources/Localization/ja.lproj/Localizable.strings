@@ -2624,6 +2624,7 @@
 "The import didn’t report back. Nothing was deleted from the card; import again to continue." = "読み込みから応答がありませんでした。カードからは何も削除されていません。続けるにはもう一度読み込んでください。";
 "The import into “%@” didn’t finish: %lld files verified, %lld left. " = "「%1$@」への読み込みは完了しませんでした：%2$lld 個のファイルを検証済み、残り %3$lld 個。 ";
 "The import into “%@” didn’t finish: 1 file verified, %lld left. " = "「%1$@」への読み込みは完了しませんでした：1 個のファイルを検証済み、残り %2$lld 個。 ";
+"The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW." = "インストールされている RAW ヘルパーは、このバージョンの Luxtable が使用するものではありません。「設定」▸「RAW」でもう一度ダウンロードしてください。";
 "The keys couldn't be removed from your Keychain." = "キーをキーチェーンから削除できませんでした。";
 "The keys couldn't be saved in the Keychain." = "キーをキーチェーンに保存できませんでした。";
 "The keys were removed from your Keychain." = "キーをキーチェーンから削除しました。";

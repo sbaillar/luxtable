@@ -27,10 +27,12 @@ webpki = { package = "rustls-webpki", version = "0.103", default-features = fals
 spake2 = "0.4"
 
 [features]
-default = []
+# The CLI reads LT_RAWLER_HELPER. The app links this crate without its defaults.
+default = ["helper-env"]
 # Links rawler in (LGPL-2.1). Without it the `lt-remote` CLI uses the rawler helper
 # named by LT_RAWLER_HELPER, if any (docs/RAWDEC.md).
 rawler = ["lt-raw/rawler"]
+helper-env = ["lt-raw/helper-env"]
 
 [dev-dependencies]
 tempfile.workspace = true
