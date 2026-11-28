@@ -383,4 +383,15 @@ struct ToolsMiscTests {
         #expect(titles[5] == "Last sync failed", "N1c: never the error text")
         #expect(Set(states.map(ArchiveDisplay.symbol)).count == 5)
     }
+
+    @Test func archiveBadgeFillsWithTheSyncFraction() {
+        #expect(ArchiveDisplay.fill(.syncing(fraction: 0.42)) == .fraction(0.42))
+        #expect(ArchiveDisplay.fill(.syncing(fraction: 0)) == .fraction(0))
+        #expect(ArchiveDisplay.fill(.syncing(fraction: 1.7)) == .fraction(1), "never past the end")
+        #expect(ArchiveDisplay.fill(.syncing(fraction: -1)) == .indeterminate, "size not known yet")
+        #expect(ArchiveDisplay.fill(.syncing(fraction: .nan)) == .indeterminate)
+        let still: [ArchiveStatus.State] = [.idle, .behind(files: 2), .problems(count: 1), .offline,
+                                             .failed("x"), .notArchived, .unavailable("off")]
+        #expect(still.allSatisfy { ArchiveDisplay.fill($0) == ArchiveDisplay.Fill.none })
+    }
 }

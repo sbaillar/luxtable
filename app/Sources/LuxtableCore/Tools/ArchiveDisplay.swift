@@ -42,6 +42,21 @@ public enum ArchiveDisplay {
         }
     }
 
+    /// How much of the toolbar badge is filled, like a progress bar, while a sync runs.
+    public enum Fill: Equatable, Sendable {
+        case none
+        /// 0…1 of the badge's width.
+        case fraction(Double)
+        /// Running, size not known yet (openrsync reports no progress).
+        case indeterminate
+    }
+
+    public static func fill(_ s: ArchiveStatus.State) -> Fill {
+        guard case .syncing(let f) = s else { return .none }
+        guard f.isFinite, f >= 0 else { return .indeterminate }
+        return .fraction(min(f, 1))
+    }
+
     /// Popover status line.
     public static func long(_ s: ArchiveStatus.State) -> String {
         switch s {
