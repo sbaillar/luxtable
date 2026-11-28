@@ -119,18 +119,28 @@ struct PolishProgressTests {
     // MARK: Archive
 
     @Test func stoppingTheDemoArchiveEndsItsRun() async {
+        // Steps of 2 s: the run lasts 20 s, far longer than a starved main actor takes to
+        // react, and Stop takes effect at the next step. The states come from the stream,
+        // which keeps every one, rather than polling `status` for a short window.
+        let archive = MockArchiveService(target: "/nonexistent/archive", interval: .seconds(3600), step: .seconds(2),
+                                         isReachable: { _ in true })
+        var updates = archive.statusUpdates().makeAsyncIterator() // subscribing starts the run
+        while let s = await updates.next() {
+            if case .syncing = s.state { break }
+        }
+        await archive.stopSync()
+        // Ends on "idle" too, so a run that finished before the stop fails here instead of hanging.
+        while let s = await updates.next(), s.state != .behind(files: 1), s.state != .idle {}
+        #expect(archive.status.state == .behind(files: 1) && archive.status.lastSuccess == nil)
+        await UnavailableArchiveService(target: "x").stopSync() // nothing to stop
+    }
+
+    @Test func syncNowAfterAStopStartsAgainAndFinishes() async {
         let archive = MockArchiveService(target: "/nonexistent/archive", interval: .seconds(3600), step: .milliseconds(20),
                                          isReachable: { _ in true })
-        let run = Task { await archive.syncNow() }
-        #expect(await waitUntil {
-            if case .syncing = archive.status.state { true } else { false }
-        })
-        await archive.stopSync()
-        await run.value
-        #expect(archive.status.state == .behind(files: 1) && archive.status.lastSuccess == nil)
-        await archive.syncNow() // Sync Now starts again and finishes
+        await archive.stopSync() // a stop asked for before: Sync Now starts afresh
+        await archive.syncNow()
         #expect(archive.status.state == .idle && archive.status.lastSuccess != nil)
-        await UnavailableArchiveService(target: "x").stopSync() // nothing to stop
     }
 
     // MARK: Thumbnails
