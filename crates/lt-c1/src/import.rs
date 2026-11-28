@@ -18,7 +18,7 @@
 //! in C1's Trash are not part of the Luxtable session (its in-place walk
 //! skips that folder) and are only counted.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use lt_core::{Adjustments, ColorTag, PickState, Rating};
@@ -514,6 +514,7 @@ impl Run<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // one photo's variants, decided in one place
     fn image(
         &mut self,
         image: &C1Image,
@@ -540,7 +541,16 @@ impl Run<'_> {
             .map(|r| VariantId(r.variant))
             .filter(|v| lt_variants.contains(v))
             .collect();
+        let mut ids: HashSet<&str> = HashSet::new();
         for cv in &image.variants {
+            // No session of Capture One's has two variants with one id; a
+            // file made by hand can. The first is the variant, the rest are not.
+            if !ids.insert(&cv.uuid) {
+                self.report.warnings.push(format!(
+                    "{rel}: two variants have the same id (the second was not imported)"
+                ));
+                continue;
+            }
             let record = self.state.variants.get(&cv.uuid).cloned();
             let target = match &record {
                 Some(r) if lt_variants.contains(&VariantId(r.variant)) => {
@@ -563,15 +573,23 @@ impl Run<'_> {
                 self.wb,
                 &self.c1.keyword_library,
             );
-            let (vid, created, cur) = match target {
-                Some(v) => (v, false, current.remove(&v).expect("loaded above")),
-                None if first_read_only => {
+            let (vid, created, cur) = match (target, target.and_then(|v| current.remove(&v))) {
+                (Some(v), Some(cur)) => (v, false, cur),
+                // The record names a variant another id of this photo already
+                // has (a record edited by hand): one variant, one id.
+                (Some(_), None) => {
+                    self.report.warnings.push(format!(
+                        "{rel}: two variants are recorded as the same one (the second was not imported)"
+                    ));
+                    continue;
+                }
+                (None, _) if first_read_only => {
                     count_edits(&mut self.report, &mapped);
                     self.report.read_only += 1;
                     continue;
                 }
                 // Created when the import is applied (a placeholder id until then).
-                None => {
+                (None, _) => {
                     self.pending_new -= 1;
                     (VariantId(self.pending_new), true, Current::fresh())
                 }

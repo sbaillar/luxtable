@@ -417,6 +417,55 @@ fn reverting_removes_created_variants_that_are_unchanged() {
     assert_eq!(s.variants(img.id).unwrap().len(), 1);
 }
 
+/// A source that gives a photo and its copy the same id (no real catalog
+/// does), or a record that names one variant for both, imports without a
+/// panic: the first has the variant, the other is reported.
+#[test]
+fn two_photos_with_one_id_do_not_panic() {
+    let e = env();
+    let mut master = e.photo("M", "a.ARW");
+    master.rating = rating(3);
+    let mut copy = e.photo("M", "a.ARW");
+    copy.master = Some("M".into());
+    copy.order = 1;
+    copy.rating = rating(5);
+    let l = lib(vec![master.clone(), copy.clone()]);
+    let same_id = |r: &ImportReport| r.warnings.iter().filter(|w| w.contains("same id")).count();
+    for opts in [DRY(), ImportOptions::default(), DRY(), overwrite()] {
+        let r = e.run(&l, &opts);
+        assert_eq!(
+            (same_id(&r), r.variants_created),
+            (1, 0),
+            "{:?}",
+            r.warnings
+        );
+    }
+    assert_eq!(
+        e.session().variant(e.variant("a.ARW", 0)).unwrap().rating,
+        rating(3).unwrap()
+    );
+
+    // A record edited by hand: two ids, one variant.
+    copy.key = "C".into();
+    let l = lib(vec![master, copy]);
+    e.run(&l, &ImportOptions::default());
+    let p = e.store.join(".lt/settings").join(STATE_FILE);
+    let mut st: serde_json::Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    let first = st["variants"]["M"]["variant"].clone();
+    st["variants"]["C"]["variant"] = first;
+    fs::write(&p, serde_json::to_vec(&st).unwrap()).unwrap();
+    for opts in [DRY(), ImportOptions::default()] {
+        let r = e.run(&l, &opts);
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("recorded as the same one")),
+            "{:?}",
+            r.warnings
+        );
+    }
+}
+
 #[test]
 fn orphan_copies_are_reported() {
     let e = env();
