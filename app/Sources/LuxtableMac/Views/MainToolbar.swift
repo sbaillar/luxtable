@@ -287,8 +287,7 @@ struct ArchiveBadge: View {
         } label: {
             Label(ArchiveDisplay.short(state), systemImage: ArchiveDisplay.symbol(state))
         }
-        .buttonStyle(ToolbarPillStyle(showsTitle: showsTitle))
-        .foregroundStyle(tint)
+        .buttonStyle(ToolbarPillStyle(showsTitle: showsTitle, tint: tint))
         .background { ArchiveFill(fill: ArchiveDisplay.fill(state)) }
         .help(ArchiveDisplay.badgeHelp(model.archiveStatus, settings: model.settings.archiveSnapshot))
         .accessibilityLabel(ToolbarControl.archive.control(model).label)
