@@ -6551,7 +6551,7 @@
 "Replaced by another copy" = "Replaced by another copy";
 
 /* LuxtableCore/Plugins/PluginStore.swift */
-"Replaces version %@." = "Replaces version %@.";
+"Replaces “%@” version %@." = "Replaces “%@” version %@.";
 
 /* LuxtableMac/Views/Merge/BestShotTourView.swift */
 "Replay" = "Replay";
@@ -8473,9 +8473,6 @@
 /* LuxtableMac/Views/UpdateViews.swift */
 "Version" = "Version";
 
-/* LuxtableCore/Plugins/PluginStore.swift */
-"Version %@ is installed: this is older and replaces it." = "Version %@ is installed: this is older and replaces it.";
-
 /* LuxtableCore/Tools/SliderSpec.swift */
 "Vertical" = "Vertical";
 
@@ -9606,6 +9603,9 @@
 
 /* LuxtableMac/Views/Plugins/PluginsSettingsView.swift */
 "“%@” version %@" = "“%@” version %@";
+
+/* LuxtableCore/Plugins/PluginStore.swift */
+"“%@” version %@ is installed: this is older and replaces it." = "“%@” version %@ is installed: this is older and replaces it.";
 
 /* LuxtableCore/App/AppModel.swift */
 "“%@” was renamed to “%@” — following it" = "“%@” was renamed to “%@” — following it";

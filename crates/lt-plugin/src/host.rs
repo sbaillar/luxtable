@@ -141,7 +141,8 @@ pub struct Plugin {
     pub origin: Origin,
     /// `None` when the manifest couldn't be read (see `status`).
     pub manifest: Option<Manifest>,
-    /// The files, read once (what was verified is what is used).
+    /// The files, read once (what was verified is what is used). Empty unless the
+    /// plug-in is active.
     pub package: Arc<Package>,
     pub files: FileHashes,
     pub trust: Trust,
@@ -356,10 +357,15 @@ impl Host {
             .into_iter()
             .map(|(d, o)| self.inspect_folder(d, o))
             .collect();
-        resolve_clashes(&mut plugins);
+        resolve_clashes(&mut plugins, &self.state);
         for p in &mut plugins {
             if matches!(p.status, Status::Active) {
                 p.status = self.decide(p);
+            }
+            // Only a plug-in that contributes keeps its bytes: any decision reads the
+            // folder again.
+            if p.status != Status::Active {
+                p.package = Arc::default();
             }
         }
         self.plugins = plugins;
@@ -540,7 +546,10 @@ impl Host {
     }
 
     /// Accept a plug-in's files as they are now (after a change, or one put in the
-    /// folder by hand), pinning its signer. Grants nothing.
+    /// folder by hand), pinning its signer. Grants nothing. Changed files are an update
+    /// like an installed one: unsigned code is allowed again, and only the grants the
+    /// new manifest asks for stay (file, network and account ones only when it is signed
+    /// by the pinned key).
     pub fn approve_files(&mut self, id: &str) -> Result<(), PluginError> {
         let p = self.installed(id)?;
         if p.origin != Origin::User {
@@ -551,7 +560,21 @@ impl Host {
             p.manifest.as_ref().map(|m| m.version.to_string()),
             p.trust.pin(),
         );
+        let mut asked: BTreeSet<String> = p
+            .manifest
+            .iter()
+            .flat_map(|m| &m.permissions)
+            .map(ToString::to_string)
+            .collect();
         let st = self.state.plugin(id);
+        if st.files.as_ref().is_some_and(|f| *f != files) {
+            if pin == UNSIGNED || st.signer.as_ref() != Some(&pin) {
+                asked.retain(|g| Permission::parse(g).is_ok_and(|p| !p.is_sensitive()));
+            }
+            st.unsigned_ok = false;
+            st.granted.retain(|g| asked.contains(g));
+            st.folders.retain(|g, _| asked.contains(g));
+        }
         st.files = Some(files);
         st.version = version;
         st.signer = Some(pin);
@@ -1037,21 +1060,15 @@ impl Host {
         self.install_staged(&p.token, opts)
     }
 
-    /// The folder of the installed plug-in `id`, for the app to move to the Trash
-    /// (then `forget`). Bundled plug-ins can only be disabled.
-    pub fn user_folder(&self, id: &str) -> Result<PathBuf, PluginError> {
-        // The installed copy (even when a development folder shadows it), else a bundled one.
+    /// The plug-in folder `dir` as listed, for the app to move to the Trash (then
+    /// `forget`): that folder and no other copy of its id. Bundled plug-ins can only be
+    /// disabled; a development folder is unlinked, not removed.
+    pub fn user_folder(&self, dir: &Path) -> Result<PathBuf, PluginError> {
         let p = self
             .plugins
             .iter()
-            .filter(|p| p.id() == Some(id) && p.origin != Origin::Dev)
-            .min_by_key(|p| {
-                (
-                    p.origin != Origin::User,
-                    matches!(p.status, Status::Shadowed { .. } | Status::Error(_)),
-                )
-            })
-            .ok_or_else(|| PluginError::NotFound(id.to_owned()))?;
+            .find(|p| p.dir == dir && p.origin != Origin::Dev)
+            .ok_or_else(|| PluginError::NotFound(dir.display().to_string()))?;
         if p.origin == Origin::BuiltIn {
             return Err(PluginError::Install(
                 "Luxtable's own plug-ins can be disabled, not removed".into(),
@@ -1061,8 +1078,20 @@ impl Host {
     }
 
     /// After a removal: drop the id's grants, pinned files and pinned signer (a package
-    /// put back later is a new install); keep whether it was enabled.
+    /// put back later is a new install); keep whether it was enabled. When the copy that
+    /// was installed or approved is still there (another folder with its id was removed),
+    /// nothing is forgotten.
     pub fn forget(&mut self, id: &str) -> Result<(), PluginError> {
+        let pinned = self.state.plugins.get(id).and_then(|s| s.files.as_ref());
+        if self.plugins.iter().any(|p| {
+            p.origin == Origin::User
+                && p.id() == Some(id)
+                && Some(&p.files) == pinned
+                && p.dir.is_dir()
+        }) {
+            self.reload();
+            return Ok(());
+        }
         // A copy kept aside by an earlier update must not come back at the next open.
         let prefix = format!("{id}@");
         for d in fs::read_dir(self.user_dir.join(REPLACED_DIR))
@@ -1376,16 +1405,23 @@ fn list_folders(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Two folders with one id (and one signer: a different signer is already an error):
-/// a development folder wins, then the higher version, then the managed copy
-/// (`<id>.ltplugin`), then the bundled one, then the first by path.
-fn resolve_clashes(plugins: &mut [Plugin]) {
+/// a development folder wins, then the copy that was installed or approved (a folder
+/// put beside it by hand never replaces it, whatever version it claims), then the higher
+/// version, then the managed copy (`<id>.ltplugin`), then the bundled one, then the
+/// first by path.
+fn resolve_clashes(plugins: &mut [Plugin], state: &State) {
     let rank = |q: &Plugin| {
         let managed = q
             .dir
             .file_stem()
             .is_some_and(|s| Some(s.to_string_lossy().as_ref()) == q.id());
+        let pinned = q.origin == Origin::User
+            && q.id()
+                .and_then(|id| state.plugins.get(id))
+                .is_some_and(|s| s.files.as_ref() == Some(&q.files));
         (
             q.origin == Origin::Dev,
+            pinned,
             q.manifest.as_ref().map(|m| m.version.clone()),
             managed,
             q.origin == Origin::BuiltIn,

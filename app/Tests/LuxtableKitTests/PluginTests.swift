@@ -153,7 +153,7 @@ extension PluginStoreSuites {
                 #expect(store.plugins.first { $0.id == "luxtable.looks" }?.stateLabel == "Off")
                 await store.setEnabled("luxtable.looks", true)
                 #expect(LookPack.all.count == 18)
-                await store.remove("luxtable.looks")
+                await store.remove(looks)
                 #expect(store.lastError?.contains("disabled, not removed") == true)
             }
         }
@@ -182,8 +182,8 @@ extension PluginStoreSuites {
                 let preview = try #require(await store.preview(Self.filmBorder))
                 #expect(preview.name == "Film Border" && preview.hasCode && !preview.downgrade)
                 #expect(PluginInstallText.signer(preview).contains("runs code"))
-                #expect(PluginInstallText.adds(preview) == "Adds: Film Border")
-                #expect(PluginInstallText.replaces(preview) == nil)
+                #expect(PluginInstallText.adds(preview) == "Adds: “Film Border”")
+                #expect(PluginInstallText.replaces(preview, installed: store.plugins) == nil)
                 let result = await store.install(preview)
                 #expect(result == .installed(id: "com.example.film-border", version: "1.1.0"))
                 #expect(FileManager.default.fileExists(atPath: Self.filmBorder.appendingPathComponent("border.wat").path),
@@ -209,8 +209,22 @@ extension PluginStoreSuites {
                 await store.cancel(cancelled)
                 await store.setAllowUnsignedCode(false)
                 #expect(store.postProcessors.count == 1, "it was allowed on its own")
-                await store.remove("com.example.film-border")
-                #expect(trashed.urls.count == 1 && trashed.urls[0].path.hasPrefix(user.path))
+                // Remove takes the row's folder. A second folder with the same id
+                // (it doesn't load: its module is gone) is trashed on its own; the installed
+                // plug-in stays, allowed as before.
+                let installed = try #require(store.plugins.first { $0.id == "com.example.film-border" })
+                let rogue = user.appendingPathComponent("zz.ltplugin")
+                try FileManager.default.copyItem(at: Self.filmBorder, to: rogue)
+                try FileManager.default.removeItem(at: rogue.appendingPathComponent("border.wat"))
+                await store.reload()
+                let bad = try #require(store.plugins.first { $0.path == rogue.path })
+                #expect(bad.id == installed.id && bad.state == .error)
+                await store.remove(bad)
+                #expect(trashed.urls.map(\.lastPathComponent) == ["zz.ltplugin"])
+                #expect(store.plugins.filter { $0.id == installed.id }.map(\.path) == [installed.path])
+                #expect(store.postProcessors.count == 1, "its Allow was not forgotten")
+                await store.remove(installed)
+                #expect(trashed.urls.count == 2 && trashed.urls[1].path == installed.path)
                 #expect(!store.plugins.contains { $0.id == "com.example.film-border" })
             }
         }
@@ -281,11 +295,24 @@ extension PluginStoreSuites {
                                                downgrade: true)
             #expect(PluginInstallText.signer(preview).contains("key F, which you trust"))
             #expect(PluginInstallText.adds(preview).contains("nothing"))
-            #expect(PluginInstallText.replaces(preview)?.contains("older") == true)
+            // The sheet names what is replaced by the installed plug-in's own name: the
+            // active copy's, not a shadowed, development or bundled one's, nor the package's.
+            func row(_ name: String, state: PluginState = .active, dev: Bool = false, builtIn: Bool = false) -> PluginRecord {
+                PluginRecord(id: "a.b", name: name, version: "2.0.0", summary: "", authors: [], path: "/p/\(name)",
+                             builtIn: builtIn, dev: dev, trust: .unsigned, state: state, message: nil, approvals: [],
+                             permissions: [], contributions: [], warnings: [], hasCode: false)
+            }
+            let rows = [row("Dev", dev: true), row("Bundled", builtIn: true), row("Old", state: .shadowed), row("Film Border")]
+            #expect(PluginInstallText.replaces(preview, installed: rows)
+                == "“Film Border” version 2.0.0 is installed: this is older and replaces it.")
             var up = preview
             up.downgrade = false
             up.trust = .untrusted(signer: "U", key: "k", fingerprint: "F")
-            #expect(PluginInstallText.replaces(up) == "Replaces version 2.0.0.")
+            #expect(PluginInstallText.replaces(up, installed: rows) == "Replaces “Film Border” version 2.0.0.")
+            #expect(PluginInstallText.replaces(up, installed: [rows[2]]) == "Replaces “Old” version 2.0.0.")
+            #expect(PluginInstallText.replaces(up, installed: []) == "Replaces “a.b” version 2.0.0.")
+            up.contributions = [PluginContributionInfo(kind: "looks", id: "l", name: "Luxtable Update", uses: [])]
+            #expect(PluginInstallText.adds(up) == "Adds: “Luxtable Update”")
             #expect(PluginInstallText.signer(up).contains("trust that key"))
             up.trust = .builtIn
             #expect(PluginInstallText.signer(up) == "Part of Luxtable.")

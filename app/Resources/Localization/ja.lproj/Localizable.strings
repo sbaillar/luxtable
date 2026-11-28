@@ -2182,7 +2182,7 @@
 "Rename…" = "名前を変更…";
 "Replace presets that are already there" = "既存のプリセットを置き換える";
 "Replaced by another copy" = "別のコピーに置き換えられました";
-"Replaces version %@." = "バージョン %@ を置き換えます。";
+"Replaces “%@” version %@." = "「%1$@」バージョン %2$@ を置き換えます。";
 "Replay" = "もう一度再生";
 "Replay the Best Shot tour" = "ベストショットの解説をもう一度再生";
 "Report a Problem…" = "問題を報告…";
@@ -2823,7 +2823,6 @@
 "Verifying %@" = "%@ を検証中";
 "Verifying files in the background… %lld%% (%@ of %@)" = "バックグラウンドでファイルを検証中… %lld%%（%@/%@）";
 "Version" = "バージョン";
-"Version %@ is installed: this is older and replaces it." = "バージョン %@ がインストールされています：これはより古いバージョンで、インストール済みのものを置き換えます。";
 "Vertical" = "垂直方向";
 "Vibrance" = "自然な彩度";
 "Video" = "ビデオ";
@@ -3201,6 +3200,7 @@
 "“%@” uploads to Google Photos, which is turned off: turn it on in Settings ▸ Plug-ins, or turn the upload off." = "「%@」は Google Photos にアップロードしますが、Google Photos はオフになっています：“設定” ▸ “プラグイン”でオンにするか、アップロードをオフにしてください。";
 "“%@” uploads to Google Photos: choose JPEG or HEIC." = "「%@」は Google Photos にアップロードします：JPEG または HEIC を選択してください。";
 "“%@” version %@" = "「%1$@」バージョン %2$@";
+"“%@” version %@ is installed: this is older and replaces it." = "「%1$@」バージョン %2$@ がインストールされています：これはより古いバージョンで、インストール済みのものを置き換えます。";
 "“%@” was renamed to “%@” — following it" = "「%1$@」の名前が「%2$@」に変更されました — 追従します";
 "“%@” was written by Aperture 1 or 2, which Luxtable can't read. Open it once in Aperture 3 " = "「%@」は Aperture 1 または 2 で作成されており、Luxtable では読み込めません。一度 Aperture 3 で開き、 ";
 "“%@”: its phrases are in %@; voice commands are English only" = "「%1$@」：フレーズが %2$@ で記述されています。音声コマンドは英語のみ対応しています";

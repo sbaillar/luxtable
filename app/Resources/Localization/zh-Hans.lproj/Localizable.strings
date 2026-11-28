@@ -2182,7 +2182,7 @@
 "Rename…" = "重新命名…";
 "Replace presets that are already there" = "替换已存在的预设";
 "Replaced by another copy" = "已被另一个副本替换";
-"Replaces version %@." = "替换版本 %@。";
+"Replaces “%@” version %@." = "替换“%1$@”版本 %2$@。";
 "Replay" = "重播";
 "Replay the Best Shot tour" = "重播最佳照片的演示";
 "Report a Problem…" = "报告问题…";
@@ -2823,7 +2823,6 @@
 "Verifying %@" = "正在验证 %@";
 "Verifying files in the background… %lld%% (%@ of %@)" = "正在后台验证文件… %lld%%（第 %@ 个，共 %@ 个）";
 "Version" = "版本";
-"Version %@ is installed: this is older and replaces it." = "已安装版本 %@：此版本较旧，将替换已安装的版本。";
 "Vertical" = "垂直";
 "Vibrance" = "自然饱和度";
 "Video" = "视频";
@@ -3201,6 +3200,7 @@
 "“%@” uploads to Google Photos, which is turned off: turn it on in Settings ▸ Plug-ins, or turn the upload off." = "“%@”会上传到 Google Photos，但该功能已关闭：请在“设置 ▸ 插件”中开启它，或关闭上传。";
 "“%@” uploads to Google Photos: choose JPEG or HEIC." = "“%@”会上传到 Google Photos：请选择 JPEG 或 HEIC。";
 "“%@” version %@" = "“%1$@”版本 %2$@";
+"“%@” version %@ is installed: this is older and replaces it." = "已安装“%1$@”版本 %2$@：此版本较旧，将替换已安装的版本。";
 "“%@” was renamed to “%@” — following it" = "“%@”已重命名为“%@” — 正在跟随";
 "“%@” was written by Aperture 1 or 2, which Luxtable can't read. Open it once in Aperture 3 " = "“%@”由 Aperture 1 或 2 写入，Luxtable 无法读取。请先在 Aperture 3 中打开一次";
 "“%@”: its phrases are in %@; voice commands are English only" = "“%@”：其短语为%@；语音命令仅支持英语";
