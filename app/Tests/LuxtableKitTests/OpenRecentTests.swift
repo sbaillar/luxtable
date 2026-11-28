@@ -1,4 +1,5 @@
 import Foundation
+import LuxtableFFI
 import Testing
 @testable import LuxtableCore
 @testable import LuxtableMac
@@ -53,6 +54,36 @@ private func model(_ list: [SessionInfo]) async -> (AppModel, RecentsStore) {
         #expect(SessionInfo.Unavailable.driveNotConnected.folderMissing && SessionInfo.Unavailable.notFound.folderMissing
                 && !SessionInfo.Unavailable.noPhotos.folderMissing)
         #expect(e.allSatisfy { !$0.isCurrent })
+        m.stop()
+    }
+
+    /// What Luxtable derived from a session's photos doesn't outlive its list entry: its
+    /// developed thumbnails go with it (Remove from List, Clear Menu), and only its own.
+    @Test func removingASessionDropsItsDevelopedThumbnails() async {
+        let (m, _) = await model([info("Today"), info("Gone"), info("Kept")])
+        let library = FakeLibraryBackend()
+        library.state.withLock { s in
+            s.sessions = [LibrarySessionRecord(id: 1, root: "/Users/me/Pictures/Gone", name: "Gone", count: 2, available: true),
+                          LibrarySessionRecord(id: 2, root: "/Users/me/Pictures/Kept", name: "Kept", count: 1, available: true),
+                          LibrarySessionRecord(id: 3, root: "/Users/me/Pictures/Today", name: "Today", count: 1, available: true)]
+            s.items = [libraryItem(11, session: 1, root: "/Users/me/Pictures/Gone", variant: 501),
+                       libraryItem(12, session: 1, root: "/Users/me/Pictures/Gone", variant: 502),
+                       libraryItem(21, session: 2, root: "/Users/me/Pictures/Kept", variant: 601),
+                       libraryItem(31, session: 3, root: "/Users/me/Pictures/Today", variant: 701)]
+        }
+        m.library.configure(backend: library)
+        let tools = FakeDevelopTools()
+        m.tools = tools
+        await m.removeFromList(m.sessionList[1])
+        #expect(tools.forgotten == [501, 502], "the removed session's, nobody else's")
+        #expect(m.sessionList.map(\.name) == ["Today", "Kept"])
+        // Clear Menu: every session that leaves the list.
+        await m.clearRecents()
+        #expect(tools.forgotten == [501, 502, 601, 701])
+        // A session the Library never saw has nothing to drop.
+        await m.forgetDevelopedThumbnails(of: [info("Unknown")])
+        await m.forgetDevelopedThumbnails(of: [])
+        #expect(tools.forgotten.count == 4)
         m.stop()
     }
 

@@ -149,13 +149,16 @@ public struct ExportRecipe: Codable, Equatable, Identifiable, Sendable {
     /// What preview exports (before lt-pipeline) called it; saved lists are renamed back on load.
     static let previewEraName = "Largest JPEG (preview size)"
 
-    /// The recipes a new user starts with.
+    /// The recipes a new user starts with. None writes where a photo was taken or the
+    /// culling flags (pick, reject, colour label) into the files: exports are what gets
+    /// handed to other people, so both are choices the user makes in a recipe. Recipes
+    /// already saved keep what they say.
     public static let defaults: [ExportRecipe] = [
-        ExportRecipe(name: fullSizeJPEGName, format: .jpeg, quality: 92),
+        ExportRecipe(name: fullSizeJPEGName, format: .jpeg, quality: 92, stripGPS: true, labelTags: false),
         ExportRecipe(name: "Web 2048 JPEG", enabled: false, format: .jpeg, quality: 82, sizeMode: .longEdge,
-                     sizeValue: 2048, sharpen: 0.4, subfolder: "Web", stripGPS: true),
+                     sizeValue: 2048, sharpen: 0.4, subfolder: "Web", stripGPS: true, labelTags: false),
         ExportRecipe(name: "HEIC (Display P3)", enabled: false, format: .heic, quality: 85, space: .displayP3,
-                     subfolder: "HEIC"),
+                     subfolder: "HEIC", stripGPS: true, labelTags: false),
     ]
 
     /// Destination directory for this recipe given the batch's default folder.

@@ -44,4 +44,4 @@ Settings ▸ Familiar may be set to Lightroom Classic or Capture One keys, or a 
 
 **Help ▸ Report a Problem…** opens the issue page at [github.com/sbaillar/luxtable](https://github.com/sbaillar/luxtable). Report security issues privately, as described in `SECURITY.md`.
 
-**Help ▸ Save Diagnostic Report…** writes a text file to attach: the Luxtable version, your Mac, what is open (counts, the current photo's camera and file type) and what Luxtable logged since it was opened. It has no photos, and file names, folders and servers are masked. Save it right after the problem, before you quit, and read it before you share it: issues are public.
+**Help ▸ Save Diagnostic Report…** writes a text file to attach: the Luxtable version, your Mac, what is open (counts, the current photo's camera and file type) and what Luxtable logged since it was opened. It has no photos, and file names, folders and servers are masked (by macOS when they are logged, and again by Luxtable when it writes the report). Save it right after the problem, before you quit, and read it before you share it: issues are public.

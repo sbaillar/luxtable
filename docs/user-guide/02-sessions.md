@@ -31,6 +31,10 @@ Because a session is self-contained, you can move it to another drive, copy it t
 
 A folder opened in place has just one `.lt/` folder at its top, with the same contents; your photos stay where they are.
 
+**When you share a folder, `.lt` goes with it.** It is hidden in the Finder, and it holds what you did to the photos: ratings, picks and rejects, colour labels, keywords, locations you set, the names you gave to faces, and every edit. That is what makes a session open the same way on another Mac. To hand someone the photos without it, [export](10-export.md#exporting) them, drag them out of the grid (the other app receives copies of the originals only), or delete the `.lt` folder from the copy you give away.
+
+**Remove from List** (in the Sessions list) forgets a session without touching its folder. The developed thumbnails Luxtable kept of its photos in its own support folder are deleted with the entry.
+
 ## Disconnected drives and missing files
 
 - Sessions on a drive that isn't connected stay listed, marked as disconnected. Nothing is hidden or removed.

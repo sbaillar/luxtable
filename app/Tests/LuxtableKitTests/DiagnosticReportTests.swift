@@ -10,6 +10,57 @@ struct DiagnosticReportTests {
     static let mac = SystemFacts(version: "0.5.9", build: "106", core: "0.5.9", os: "Version 26.1", model: "Mac16,10",
                                  chip: "Apple M4", memoryGB: 32, gpu: "Apple M4", language: "en-US")
 
+    /// The report masks private values itself: with private-data logging on (a debugger, a
+    /// logging profile) the log holds paths and names in plain text, and they must not
+    /// reach a report that is attached to a public issue.
+    @Test func theReportMasksWhatTheLogHoldsInPlainText() {
+        let salt = Data([1, 2, 3])
+        let path = "/Volumes/Wedding 2026/Capture"
+        func opened(_ value: LogPiece.Value) -> [LogPiece] {
+            [LogPiece(text: "opened ", format: "%{private,mask.hash}s", value: value),
+             LogPiece(text: ": ", format: "%ld", value: .number("12")),
+             LogPiece(text: " photos, state ", format: "%{public}s", value: .text("mounted")),
+             LogPiece(text: " from ", format: "%s", value: .text("nas.example.org")),
+             LogPiece(text: " again ", format: "%{private}s", value: value),
+             LogPiece(text: " done", format: "", value: .none)]
+        }
+        // As the system stores it (private values already masked): used as it is.
+        let masked = "opened <mask.hash: 'q5U06zHYc+SPKjPwmWFyHw=='>: 12 photos"
+        let stored = [LogPiece(text: "opened ", format: "%{private,mask.hash}s", value: .none),
+                      LogPiece(text: ": ", format: "%ld", value: .number("12")), LogPiece(text: " photos", format: "", value: .none)]
+        #expect(AppLog.line(stored, composed: masked, salt: salt) == masked)
+        #expect(AppLog.line([], composed: "retry requested", salt: salt) == "retry requested")
+
+        // The log still holds them readable: the report masks every value not logged as public.
+        let line = AppLog.line(opened(.text(path)), composed: "opened \(path): 12 photos …", salt: salt)
+        #expect(!line.contains("Wedding") && !line.contains("/Volumes") && !line.contains("nas.example.org"), "\(line)")
+        #expect(line.hasPrefix("opened <masked: '") && line.contains(": 12 photos, state mounted from <masked: '") && line.hasSuffix(" done"))
+        let masks = line.components(separatedBy: "<masked: '").dropFirst().map { String($0.prefix(8)) }
+        #expect(masks.count == 3 && masks[0] == masks[2] && masks[0] != masks[1], "equal values match, others don't: \(masks)")
+        // Another report's masks differ (a mask can't be matched against guesses), and a
+        // private value the system already hid stays hidden.
+        let other = AppLog.line(opened(.text(path)), composed: "", salt: Data([9]))
+        #expect(!other.contains(masks[0]))
+        var mixed = opened(.text(path))
+        mixed[4].value = .none
+        #expect(AppLog.line(mixed, composed: "", salt: salt).contains(" again <private> done"))
+        // A number marked private is masked too; a plain count is not.
+        let count = [LogPiece(text: "id ", format: "%{private}ld", value: .number("4242"))]
+        #expect(!AppLog.line(count, composed: "id 4242", salt: salt).contains("4242"))
+        #expect(LogPiece(text: "", format: "%ld", value: .number("3")).isPublic)
+        #expect(!LogPiece(text: "", format: "%s", value: .text("x")).isPublic)
+    }
+
+    /// The real log: what this process logged comes back with its private values masked.
+    @Test func theRealLogComesBackMasked() {
+        let secret = "lt-diagnostic-secret-\(UUID().uuidString)"
+        AppLog.session.notice("opened \(secret, privacy: .private(mask: .hash)): \(7) photos, \(secret, privacy: .private) \("ok", privacy: .public)")
+        let lines = AppLog.recentLines()
+        guard let line = lines.last(where: { $0.contains(": 7 photos") }) else { return } // the log can't be read here
+        #expect(!line.contains(secret), "\(line)")
+        #expect(line.hasSuffix(" ok") && line.contains(" session notice  opened <"))
+    }
+
     @Test func theReportSaysWhatIsOpenWithoutNamingIt() async throws {
         let m = makeModel()
         await m.start()

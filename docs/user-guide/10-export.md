@@ -9,7 +9,7 @@ To hand originals to another app instead, drag photos from the grid or the films
 - **Format:** JPEG, HEIC, 16-bit TIFF, or 8- or 16-bit PNG, with quality.
 - **Size** (with or without upscaling, or AI Upscale), output **sharpening** and **colour space** (sRGB, Display P3, or the soft-proof ICC profile with its rendering intent).
 - **Destination** and **file name** template.
-- **Metadata:** include EXIF, your IPTC fields and keywords, or leave out the GPS position and place names. With metadata included, the star rating and keywords go in too, and **Colour label and pick as keywords** adds tags such as `Luxtable/Label/Red`, `Luxtable/Pick` and `Luxtable/Reject`, which photo servers such as Immich show as tags.
+- **Metadata:** include EXIF, your IPTC fields and keywords, or leave out the GPS position and place names. With metadata included, the star rating and keywords go in too, and **Colour label and pick as keywords** adds tags such as `Luxtable/Label/Red`, `Luxtable/Pick` and `Luxtable/Reject`, which photo servers such as Immich show as tags. The recipes Luxtable starts you with, and a new recipe, leave the location out and don't add those tags: turn either on in the recipe when you want it in the files you hand out. Recipes you already have keep their settings.
 - **Watermark:** a line of text (font, size, colour, opacity, shadow; `{copyright}`, `{year}`, `{filename}` tokens) or a PNG logo, at one of nine positions. It keeps the same relative size at every export size, and the editor previews it on the focused photo.
 - **Post-processing:** export steps from plug-ins, for example a border.
 

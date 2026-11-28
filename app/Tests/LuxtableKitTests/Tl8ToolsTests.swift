@@ -7,8 +7,12 @@ import Testing
 @testable import LuxtableUI
 
 /// Develop tools double: records what the app asks for.
-final class FakeDevelopTools: DevelopTools, @unchecked Sendable {
+final class FakeDevelopTools: DevelopTools, DevelopedThumbnailForgetting, @unchecked Sendable {
     private let lock = NSLock()
+    private var _forgotten: Set<Int64> = []
+    /// Variants whose developed thumbnails were dropped (their session left the list).
+    var forgotten: Set<Int64> { lock.withLock { _forgotten } }
+    func forgetThumbnails(ofVariants variants: Set<Int64>) async { lock.withLock { _forgotten.formUnion(variants) } }
     private var _thumbs: [(PhotoID, EditState)] = []
     private var _infos = 0
     var fail = false
