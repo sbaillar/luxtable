@@ -712,14 +712,14 @@ impl Host {
         }
         self.state
             .trusted_signers
-            .insert(key.to_owned(), crate::text::clean(name, 60));
+            .insert(key.to_ascii_lowercase(), crate::text::clean(name, 60));
         self.save()?;
         self.reload();
         Ok(())
     }
 
     pub fn untrust_signer(&mut self, key: &str) -> Result<(), PluginError> {
-        self.state.trusted_signers.remove(key);
+        self.state.trusted_signers.remove(&key.to_ascii_lowercase());
         self.save()?;
         self.reload();
         Ok(())

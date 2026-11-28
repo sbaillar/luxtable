@@ -1946,3 +1946,44 @@ fn load_problems_are_shown_as_one_capped_line() {
     assert!(errors[0].contains("look `a byyy"), "{errors:?}");
     assert_eq!(errors[0].chars().count(), crate::text::MESSAGE_MAX);
 }
+
+/// A plug-in installed when keys were kept as their `SIGNATURE` spelled them (here in
+/// uppercase) keeps its trusted signer and its pin: both are read in the one spelling.
+#[test]
+fn a_pin_stored_in_another_spelling_keeps_working() {
+    let e = env();
+    let key = keygen("Jane").unwrap();
+    let upper = key.key.to_ascii_uppercase();
+    let dir = code_plugin(&e.user, "com.example.s", "1.0.0", &[]);
+    let files = Package::read_dir(&dir).unwrap().hashes();
+    let sig = trust::sign_spelled_for_tests(&files, &key, &upper);
+    fs::write(
+        dir.join(SIGNATURE_FILE),
+        serde_json::to_string(&sig).unwrap(),
+    )
+    .unwrap();
+    let mut old = State::default();
+    old.trusted_signers.insert(upper.clone(), "Jane".into());
+    *old.plugin("com.example.s") = PluginState {
+        enabled: true,
+        files: Some(files),
+        version: Some("1.0.0".into()),
+        signer: Some(upper.clone()),
+        ..PluginState::default()
+    };
+    old.save(&e.user).unwrap();
+
+    let mut h = e.host();
+    assert_eq!(status(&h, "com.example.s"), &Status::Active);
+    let p = h.active("com.example.s").unwrap();
+    assert!(matches!(&p.trust, Trust::Signed(s) if s.key == key.key));
+    // Trusting and untrusting take either spelling.
+    h.untrust_signer(&upper).unwrap();
+    assert!(matches!(
+        needs(&h, "com.example.s")[..],
+        [Approval::TrustSigner(_)]
+    ));
+    h.trust_signer(&upper, "Jane").unwrap();
+    assert_eq!(status(&h, "com.example.s"), &Status::Active);
+    assert!(h.trusted_signers().contains_key(&key.key));
+}

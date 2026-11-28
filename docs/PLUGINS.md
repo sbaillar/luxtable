@@ -79,7 +79,7 @@ params = [
 
 ### Signing and trust
 
-A `SIGNATURE` file holds a signer's Ed25519 public key, the name it claims, and a signature over the domain prefix (`luxtable-plugin-sig-v1\0`), **that name and key**, and the byte-sorted list of `(path, BLAKE3, executable bit)` of every file. A signature relabelled with another name fails.
+A `SIGNATURE` file holds a signer's Ed25519 public key, the name it claims, and a signature over the domain prefix (`luxtable-plugin-sig-v1\0`), **that name and key**, and the byte-sorted list of `(path, BLAKE3, executable bit)` of every file. A signature relabelled with another name fails. Verification is strict (`verify_strict`): a weak key, for which a signature of any message can be made, and a malleable signature are refused. A key's identity is its lowercase hex, however the `SIGNATURE` file spells it; `state.json` is read the same way, so a key trusted or pinned in another spelling keeps matching.
 
 | Level | How | What it may do |
 |---|---|---|
