@@ -68,7 +68,8 @@ pub struct RecipeImport {
     pub sharpen: f32,
     /// lt-template file name.
     pub file_name_template: String,
-    /// `None`: the session's `Output/` folder.
+    /// `None`: the session's `Output/` folder. Always `None` from an import
+    /// (see `destination`): the user picks another folder in the recipe.
     pub destination: Option<String>,
     pub subfolder: String,
     pub include_metadata: bool,
@@ -180,32 +181,31 @@ fn naming(e: &Entries, notes: &mut Vec<Note>) -> Result<(String, String), String
 }
 
 /// `outputRootFolder`: 0 the session's Output folder, 3 a chosen folder
-/// (`outputRootFolderPath`); other codes are unconfirmed.
-fn destination(e: &Entries, notes: &mut Vec<Note>) -> Option<String> {
+/// (`outputRootFolderPath`); other codes are unconfirmed. The folder is only
+/// noted, never carried over: a settings file can come from someone else, and
+/// a path in it would send every export of the recipe wherever it says.
+fn destination(e: &Entries, notes: &mut Vec<Note>) {
     match e.num("outputRootFolder").map(|v| v as i64) {
-        None | Some(0) => None,
+        None | Some(0) => {}
         Some(3) => {
             let path = e
                 .get("outputRootFolderPath")
                 .map(str::trim)
                 .unwrap_or_default();
-            if path.starts_with('/') {
-                Some(path.to_owned())
+            let why = if path.starts_with('/') {
+                "isn't carried over (choose it in the recipe)"
             } else {
-                notes.push(Note::dropped(
-                    "outputRootFolderPath",
-                    format!("Output folder \u{201c}{path}\u{201d} isn't a full path: exports go to the session's Output folder"),
-                ));
-                None
-            }
-        }
-        Some(n) => {
+                "isn't a full path"
+            };
             notes.push(Note::dropped(
-                "outputRootFolder",
-                format!("Output location (code {n}): exports go to the session's Output folder"),
+                "outputRootFolderPath",
+                format!("Output folder \u{201c}{path}\u{201d} {why}: exports go to the session's Output folder"),
             ));
-            None
         }
+        Some(n) => notes.push(Note::dropped(
+            "outputRootFolder",
+            format!("Output location (code {n}): exports go to the session's Output folder"),
+        )),
     }
 }
 
@@ -289,7 +289,7 @@ pub(crate) fn parse(xml: &str, file: &str) -> Result<RecipeImport, String> {
     );
     let sharpen = sharpening(&e.0, &mut notes);
     let (file_name_template, subfolder) = naming(&e, &mut notes)?;
-    let destination = destination(&e, &mut notes);
+    destination(&e, &mut notes);
     let (include_metadata, strip_gps) = metadata(&e, &mut notes);
     let watermark = watermark(&e.0, &mut notes);
     for (key, default, text) in [
@@ -322,7 +322,7 @@ pub(crate) fn parse(xml: &str, file: &str) -> Result<RecipeImport, String> {
         space,
         sharpen,
         file_name_template,
-        destination,
+        destination: None,
         subfolder,
         include_metadata,
         strip_gps,
@@ -784,8 +784,14 @@ mod tests {
         ]);
         assert_eq!(r.file_name_template, "IMG_{name}");
         assert_eq!(r.subfolder, "Web/Large");
-        assert_eq!(r.destination.as_deref(), Some("/tmp/Exports"));
+        // A folder named by a settings file is never where exports go.
+        assert_eq!(r.destination, None);
         let t = texts(&r);
+        assert!(
+            t.iter().any(|t| t.contains("\u{201c}/tmp/Exports\u{201d}")
+                && t.contains("choose it in the recipe")),
+            "{t:?}"
+        );
         assert!(
             t.iter().any(|t| t.contains("token type 11 left out")),
             "{t:?}"
