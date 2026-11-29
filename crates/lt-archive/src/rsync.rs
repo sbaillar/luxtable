@@ -84,6 +84,12 @@ impl RsyncFlavor {
     pub fn supports_progress2(&self) -> bool {
         matches!(self, Self::Rsync3 { .. })
     }
+
+    /// Whether the parallel copy can run: a dry run with `--out-format=%i %l %n` and
+    /// `--files-from` (rsync 3 and openrsync; rsync 2 is left to the single pass).
+    pub fn supports_parallel(&self) -> bool {
+        !matches!(self, Self::Legacy { .. })
+    }
 }
 
 /// A command to run.
@@ -317,6 +323,7 @@ pub struct RsyncRunner {
     program: PathBuf,
     flavor: RsyncFlavor,
     modify_window: u32,
+    streams: usize,
 }
 
 impl std::fmt::Debug for RsyncRunner {
@@ -325,6 +332,7 @@ impl std::fmt::Debug for RsyncRunner {
             .field("program", &self.program)
             .field("flavor", &self.flavor)
             .field("modify_window", &self.modify_window)
+            .field("streams", &self.streams)
             .finish_non_exhaustive()
     }
 }
@@ -390,6 +398,7 @@ impl RsyncRunner {
             program,
             flavor,
             modify_window: 0,
+            streams: PARALLEL_STREAMS,
         })
     }
 
@@ -513,6 +522,58 @@ impl RsyncRunner {
         self
     }
 
+    /// The same runner, copying new and changed originals in `n` parallel streams
+    /// before the main pass (`0` and `1` = the main pass alone). Default
+    /// [`PARALLEL_STREAMS`].
+    #[must_use]
+    pub fn with_streams(mut self, n: usize) -> Self {
+        self.streams = n;
+        self
+    }
+
+    /// The dry run that lists what the main pass would send: the main pass's own
+    /// arguments (same excludes, same quick check) with `-n`, and one
+    /// `<itemized change> <size> <path>` line per entry.
+    pub fn list_args(
+        &self,
+        src: &Path,
+        dest: &Path,
+        exclude_from: Option<&Path>,
+        backup_dir: &str,
+    ) -> Vec<OsString> {
+        let mut a = self.common_args(exclude_from, backup_dir, TIMEOUT_SECS);
+        a.push("--dry-run".into());
+        a.push("--out-format=%i %l %n".into());
+        a.push("--".into());
+        a.push(with_trailing_slash(src));
+        a.push(with_trailing_slash(dest));
+        a
+    }
+
+    /// One parallel stream: the main pass's arguments (the same `--partial-dir`,
+    /// `--backup --backup-dir`, `--safe-links`, excludes, never `--delete`), limited
+    /// to the files named in `files_from` (paths relative to `src`).
+    pub fn stream_args(
+        &self,
+        src: &Path,
+        dest: &Path,
+        exclude_from: Option<&Path>,
+        backup_dir: &str,
+        files_from: &Path,
+    ) -> Vec<OsString> {
+        let mut a = self.common_args(exclude_from, backup_dir, TIMEOUT_SECS);
+        let mut arg = OsString::from("--files-from=");
+        arg.push(files_from);
+        a.push(arg);
+        if self.flavor.supports_progress2() {
+            a.push("--info=progress2".into());
+        }
+        a.push("--".into());
+        a.push(with_trailing_slash(src));
+        a.push(with_trailing_slash(dest));
+        a
+    }
+
     fn common_args(
         &self,
         exclude_from: Option<&Path>,
@@ -547,7 +608,8 @@ impl RsyncRunner {
         a
     }
 
-    /// Run the archive pass (plus the checksum pass on openrsync).
+    /// Run the archive: new and changed originals in parallel streams first (see
+    /// [`Self::with_streams`]), then the main, checksum and snapshot passes.
     ///
     /// Exit 0 is success. Exit 24 (files vanished during the transfer) is a
     /// warning. Exit 23 when every error is on the sending side (unreadable
@@ -570,12 +632,17 @@ impl RsyncRunner {
             source: e,
         })?;
         let from = file.as_ref().map(tempfile::NamedTempFile::path);
+        let mut result = SyncResult::default();
+        // The streams start together: with no destination folder yet, each would
+        // try to create it and all but one fail ("File exists").
+        if self.streams > 1 && self.flavor.supports_parallel() && dest.is_dir() {
+            result = self.parallel_copy(src, dest, from, backup_dir, progress, cancel)?;
+        }
         let passes = [
             self.args(src, dest, from, backup_dir),
             self.checksum_pass_args(src, dest, from, backup_dir),
             self.snapshot_pass_args(src, dest, from),
         ];
-        let mut result = SyncResult::default();
         for args in passes {
             let spec = CommandSpec {
                 program: self.program.clone(),
@@ -617,6 +684,276 @@ impl RsyncRunner {
         }
         Ok(result)
     }
+
+    /// Copy the new and changed originals in [`Self::with_streams`] parallel rsyncs,
+    /// each given its share of what a dry run of the main pass lists. Only originals
+    /// (not sidecars or `.lt/` state, which the later passes handle) and only when
+    /// there are at least [`MIN_PARALLEL_FILES`] of them; otherwise nothing runs.
+    ///
+    /// The main pass that follows sends whatever this missed and reports what
+    /// couldn't be read, so source-side trouble here (a file gone since the dry run,
+    /// an unreadable one) is left to it. Anything touching the destination fails
+    /// the run as the main pass would, and stops the other streams. A dry run that
+    /// fails falls back to the main pass alone.
+    fn parallel_copy(
+        &self,
+        src: &Path,
+        dest: &Path,
+        exclude_from: Option<&Path>,
+        backup_dir: &str,
+        progress: &mut dyn FnMut(&RsyncProgress),
+        cancel: &AtomicBool,
+    ) -> Result<SyncResult, ArchiveError> {
+        let io_err = |e| ArchiveError::Io {
+            path: self.program.clone(),
+            source: e,
+        };
+        let spec = CommandSpec {
+            program: self.program.clone(),
+            args: self.list_args(src, dest, exclude_from, backup_dir),
+        };
+        let mut files = Vec::new();
+        let listed = self.runner.run(
+            &spec,
+            &mut |line| files.extend(parse_listed(line).filter(|(_, p)| is_original(p))),
+            cancel,
+        );
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ArchiveError::Cancelled);
+        }
+        match listed {
+            Ok(out) if matches!(out.code, Some(0 | 23 | 24)) => {}
+            other => {
+                tracing::warn!(?other, "archive: dry run failed; one rsync pass instead");
+                return Ok(SyncResult::default());
+            }
+        }
+        if files.len() < MIN_PARALLEL_FILES.max(self.streams) {
+            return Ok(SyncResult::default());
+        }
+        let total: u64 = files.iter().map(|(size, _)| size).sum();
+        let lists = split_by_size(files, self.streams)
+            .iter()
+            .map(|names| files_from(names))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|e| ArchiveError::Io {
+                path: std::env::temp_dir(),
+                source: e,
+            })?;
+        let specs: Vec<CommandSpec> = lists
+            .iter()
+            .map(|list| CommandSpec {
+                program: self.program.clone(),
+                args: self.stream_args(src, dest, exclude_from, backup_dir, list.path()),
+            })
+            .collect();
+        let outs = self.run_streams(&specs, src, total, progress, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ArchiveError::Cancelled);
+        }
+        let mut result = SyncResult::default();
+        let mut first_err = None;
+        for out in outs {
+            let (out, stats) = out.map_err(io_err)?;
+            match classify_exit(out.code, &out.stderr, src) {
+                Ok(r) => {
+                    // Checked counts come from the main pass, which sees everything.
+                    result.stats = result.stats.then(RunStats {
+                        files_checked: None,
+                        ..stats
+                    });
+                    if !r.skipped.is_empty() {
+                        tracing::info!(skipped = ?r.skipped, "archive: left to the main pass");
+                    }
+                    for w in r.warnings {
+                        if !result.warnings.contains(&w) {
+                            result.warnings.push(w);
+                        }
+                    }
+                }
+                // A stream that another one's failure stopped (killed: no exit code)
+                // says less than the failure itself.
+                Err(e) => {
+                    let killed = out.code.is_none();
+                    if first_err.as_ref().is_none_or(|(k, _)| *k && !killed) {
+                        first_err = Some((killed, e));
+                    }
+                }
+            }
+        }
+        first_err.map_or(Ok(result), |(_, e)| Err(e))
+    }
+
+    /// Run `specs` at once. Their progress is added up into one figure for
+    /// `progress` (on this thread); `cancel`, or a stream that fails, stops them all.
+    fn run_streams(
+        &self,
+        specs: &[CommandSpec],
+        src: &Path,
+        total: u64,
+        progress: &mut dyn FnMut(&RsyncProgress),
+        cancel: &AtomicBool,
+    ) -> Vec<io::Result<(CommandOutput, RunStats)>> {
+        let stop = AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, RsyncProgress)>();
+        std::thread::scope(|s| {
+            let handles: Vec<_> = specs
+                .iter()
+                .enumerate()
+                .map(|(k, spec)| {
+                    let (tx, stop) = (tx.clone(), &stop);
+                    s.spawn(move || {
+                        let mut stats = RunStats::default();
+                        let out = self.runner.run(
+                            spec,
+                            &mut |line| {
+                                if let Some(p) = parse_progress(line) {
+                                    let _ = tx.send((k, p));
+                                } else {
+                                    parse_stats_line(line, &mut stats);
+                                }
+                            },
+                            stop,
+                        );
+                        let failed = out
+                            .as_ref()
+                            .map_or(true, |o| classify_exit(o.code, &o.stderr, src).is_err());
+                        if failed {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        out.map(|o| (o, stats))
+                    })
+                })
+                .collect();
+            drop(tx);
+            let mut each = vec![StreamProgress::default(); specs.len()];
+            loop {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok((k, p)) => {
+                        each[k] = StreamProgress {
+                            bytes: p.bytes,
+                            bytes_per_sec: p.bytes_per_sec,
+                            files: p.files_transferred.unwrap_or(0),
+                        };
+                        progress(&add_up_progress(&each, total));
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(io::Error::other("rsync stream panicked")))
+                })
+                .collect()
+        })
+    }
+}
+
+/// Copy new and changed originals in this many rsyncs at once. Measured to an NFS
+/// share on a NAS over 10 Gb Ethernet (`docs/BENCHMARKS.md`, "Archive"; 200 ARWs,
+/// median of 3): a full copy went from 267 to 508 MB/s with rsync 3 and from 171 to
+/// 448 MB/s with openrsync; 8 streams were no faster than 4 and had the slowest
+/// outliers.
+pub const PARALLEL_STREAMS: usize = 4;
+
+/// Fewer originals to send than this: the main pass alone (the dry run that lists
+/// them has cost a scan already; a handful of files gains nothing from splitting).
+pub const MIN_PARALLEL_FILES: usize = 8;
+
+/// One stream's latest `--info=progress2` figures.
+#[derive(Debug, Clone, Copy, Default)]
+struct StreamProgress {
+    bytes: u64,
+    bytes_per_sec: f64,
+    files: u64,
+}
+
+/// The streams' progress as one: bytes, rates and files add up; percent and ETA
+/// are of `total`, the size of everything the streams were given.
+fn add_up_progress(each: &[StreamProgress], total: u64) -> RsyncProgress {
+    let bytes: u64 = each.iter().map(|p| p.bytes).sum();
+    let rate: f64 = each.iter().map(|p| p.bytes_per_sec).sum();
+    let percent = if total == 0 {
+        100
+    } else {
+        u8::try_from((u128::from(bytes) * 100 / u128::from(total)).min(100)).unwrap_or(100)
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let eta =
+        (rate > 0.0).then(|| Duration::from_secs_f64(total.saturating_sub(bytes) as f64 / rate));
+    RsyncProgress {
+        bytes,
+        percent,
+        bytes_per_sec: rate,
+        eta,
+        files_transferred: Some(each.iter().map(|p| p.files).sum()),
+        to_check: None,
+    }
+}
+
+/// A file the dry run would send, from its `--out-format=%i %l %n` line
+/// (`>f+++++++++ 49960448 Capture/DSC1.ARW`): its size and path. `None` for
+/// anything else (folders, links, stats), for names rsync escaped (`\#012` for a
+/// control character, or a non-ASCII byte outside a UTF-8 locale) and for names a
+/// `--files-from` line can't carry as they are (leading or trailing white space, a
+/// leading `#` or `;`): those are left to the main pass.
+fn parse_listed(line: &str) -> Option<(u64, String)> {
+    let (item, rest) = line.split_once(' ')?;
+    if !item.starts_with(">f") {
+        return None;
+    }
+    let (size, name) = rest.trim_start().split_once(' ')?;
+    let size = size.replace(',', "").parse().ok()?;
+    let plain = !name.is_empty()
+        && !name.contains('\\')
+        && name.trim() == name
+        && !name.starts_with(['#', ';']);
+    plain.then(|| (size, name.to_owned()))
+}
+
+/// Whether `path` (relative to the session) is an original or another big file for
+/// the parallel copy: not in a `.lt` folder and not a sidecar.
+fn is_original(path: &str) -> bool {
+    let sidecar = Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("xmp"));
+    !sidecar && !path.split('/').any(|c| c == ".lt")
+}
+
+/// `files` in `n` lists of about the same total size: biggest first, each to the
+/// lightest list so far. No list is empty when there are at least `n` files.
+fn split_by_size(mut files: Vec<(u64, String)>, n: usize) -> Vec<Vec<String>> {
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut lists: Vec<(u64, Vec<String>)> = vec![(0, Vec::new()); n.clamp(1, files.len().max(1))];
+    for (size, name) in files {
+        let lightest = lists
+            .iter_mut()
+            .min_by_key(|(load, names)| (*load, names.len()))
+            .expect("at least one list");
+        lightest.0 += size;
+        lightest.1.push(name);
+    }
+    lists.into_iter().map(|(_, names)| names).collect()
+}
+
+/// `names` written to a temporary `--files-from` file, one per line.
+fn files_from(names: &[String]) -> io::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let mut f = tempfile::Builder::new()
+        .prefix("lt-archive-files-")
+        .suffix(".txt")
+        .tempfile()?;
+    for n in names {
+        writeln!(f, "{n}")?;
+    }
+    f.flush()?;
+    Ok(f)
 }
 
 /// `excludes` written to a temporary `--exclude-from` file (None when empty). A
@@ -1400,5 +1737,521 @@ total size is 305000  speedup is 1.00";
             .unwrap();
         assert!(t0.elapsed() < Duration::from_secs(5));
         assert_eq!(out.code, None, "killed by signal");
+    }
+
+    // ------------------------------------------------------------ parallel copy ---
+
+    type Script = dyn Fn(&CommandSpec, &mut dyn FnMut(&str), &AtomicBool) -> io::Result<CommandOutput>
+        + Send
+        + Sync;
+
+    /// Runner whose behaviour per command is a closure; `--version` is answered here.
+    struct ScriptRunner {
+        version: String,
+        calls: Mutex<Vec<CommandSpec>>,
+        /// The `--files-from` lists the streams were given (read while they exist).
+        lists: Mutex<Vec<Vec<String>>>,
+        script: Box<Script>,
+    }
+
+    impl CommandRunner for ScriptRunner {
+        fn run(
+            &self,
+            cmd: &CommandSpec,
+            on_line: &mut dyn FnMut(&str),
+            cancel: &AtomicBool,
+        ) -> io::Result<CommandOutput> {
+            if cmd.args == ["--version"] {
+                on_line(&self.version);
+                return Ok(ok(0));
+            }
+            self.calls.lock().unwrap().push(cmd.clone());
+            if let Some(f) = files_from_of(cmd) {
+                let names = std::fs::read_to_string(f).unwrap();
+                let names = names.lines().map(str::to_owned).collect();
+                self.lists.lock().unwrap().push(names);
+            }
+            (self.script)(cmd, on_line, cancel)
+        }
+    }
+
+    fn ok(code: i32) -> CommandOutput {
+        CommandOutput {
+            code: Some(code),
+            stderr: String::new(),
+        }
+    }
+
+    fn has(cmd: &CommandSpec, arg: &str) -> bool {
+        cmd.args.iter().any(|a| a == arg)
+    }
+
+    fn files_from_of(cmd: &CommandSpec) -> Option<String> {
+        cmd.args.iter().find_map(|a| {
+            a.to_string_lossy()
+                .strip_prefix("--files-from=")
+                .map(str::to_owned)
+        })
+    }
+
+    /// A runner for `version` driving `script`, and a destination folder that exists.
+    fn scripted(
+        version: &str,
+        script: impl Fn(&CommandSpec, &mut dyn FnMut(&str), &AtomicBool) -> io::Result<CommandOutput>
+        + Send
+        + Sync
+        + 'static,
+    ) -> (RsyncRunner, Arc<ScriptRunner>, tempfile::TempDir) {
+        let t = tempfile::tempdir().unwrap();
+        let p = exe(t.path(), "rsync");
+        std::fs::create_dir(t.path().join("dest")).unwrap();
+        let fake = Arc::new(ScriptRunner {
+            version: version.into(),
+            calls: Mutex::default(),
+            lists: Mutex::default(),
+            script: Box::new(script),
+        });
+        let r = RsyncRunner::detect_from(fake.clone(), &[p]).unwrap();
+        (r, fake, t)
+    }
+
+    /// What a dry run of a session with `n` originals (each with a sidecar) lists.
+    fn listing(n: u64) -> Vec<String> {
+        let mut l = vec![
+            "cd+++++++++ 96 Capture/".to_owned(),
+            "cd+++++++++ 96 Capture/.lt/".to_owned(),
+            ">f+++++++++ 2 .lt/settings.json".to_owned(),
+        ];
+        for i in 1..=n {
+            l.push(format!(">f+++++++++ {} Capture/DSC{i:04}.ARW", 1000 * i));
+            l.push(format!(
+                ">f+++++++++ 20 Capture/.lt/settings/DSC{i:04}.ARW.json"
+            ));
+        }
+        l.push("Number of files: 99 (reg: 90, dir: 9)".into());
+        l.push("Number of regular files transferred: 99".into());
+        l
+    }
+
+    fn list_into(on_line: &mut dyn FnMut(&str), n: u64) {
+        for l in listing(n) {
+            on_line(&l);
+        }
+    }
+
+    fn sync_into(r: &RsyncRunner, t: &tempfile::TempDir) -> Result<SyncResult, ArchiveError> {
+        r.sync(
+            Path::new("/s/sess"),
+            &t.path().join("dest"),
+            &[],
+            "trash/T",
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+    }
+
+    #[test]
+    fn listed_files_and_which_are_originals() {
+        assert_eq!(
+            parse_listed(">f+++++++++ 49960448 Capture/DSC1.ARW"),
+            Some((49_960_448, "Capture/DSC1.ARW".into()))
+        );
+        // openrsync's shorter item string; a name with spaces; a changed file.
+        assert_eq!(
+            parse_listed(">f+++++++ 3 Capture/sp ace.ARW"),
+            Some((3, "Capture/sp ace.ARW".into()))
+        );
+        assert_eq!(
+            parse_listed(">f.st...... 1,024 Selects/a.ARW"),
+            Some((1024, "Selects/a.ARW".into()))
+        );
+        for other in [
+            "cd+++++++++ 96 Capture/",
+            "cL+++++++++ 4 link -> x",
+            ">f+++++++++ 3 Capture/new\\#012line.ARW",
+            ">f+++++++++ 3 \\#303\\#251t\\#303\\#251/a.ARW",
+            ">f+++++++++ 3 #top/a.ARW",
+            ">f+++++++++ 3 ;top/a.ARW",
+            ">f+++++++++ 3  lead.ARW",
+            ">f+++++++++ 3 trail.ARW ",
+            ">f+++++++++ lots Capture/a.ARW",
+            ">f+++++++++ 3 ",
+            ">f+++++++++",
+            "Number of files: 4",
+            "",
+        ] {
+            assert_eq!(parse_listed(other), None, "{other}");
+        }
+        assert!(is_original("Capture/DSC1.ARW"));
+        assert!(is_original("Developed/Capture/DSC1.jpg"));
+        assert!(is_original("Capture/.ltx/a.ARW"));
+        for not in [
+            ".lt/settings.json",
+            "Capture/.lt/settings/DSC1.ARW.json",
+            ".lt/state.db",
+            "Capture/DSC1.ARW.xmp",
+            "Capture/DSC1.XMP",
+            "Capture/notes.JSON",
+        ] {
+            assert!(!is_original(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn lists_are_split_by_size() {
+        let files = |sizes: &[u64]| -> Vec<(u64, String)> {
+            sizes.iter().map(|s| (*s, format!("f{s}"))).collect()
+        };
+        let lists = split_by_size(files(&[10, 9, 8, 7, 6, 5, 4, 3, 2, 1]), 4);
+        assert_eq!(lists.len(), 4);
+        let load = |l: &Vec<String>| -> u64 {
+            l.iter()
+                .map(|n| n[1..].parse::<u64>().unwrap())
+                .sum::<u64>()
+        };
+        let loads: Vec<u64> = lists.iter().map(load).collect();
+        assert_eq!(loads.iter().sum::<u64>(), 55);
+        assert!(
+            loads.iter().max().unwrap() - loads.iter().min().unwrap() <= 2,
+            "{loads:?}"
+        );
+        // Every file once.
+        let mut all: Vec<String> = lists.concat();
+        all.sort();
+        let mut want: Vec<String> = files(&[10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
+            .into_iter()
+            .map(|f| f.1)
+            .collect();
+        want.sort();
+        assert_eq!(all, want);
+        // Equal sizes go round, never leaving a list empty; never more lists than files.
+        assert!(
+            split_by_size(files(&[5, 5, 5, 5]), 4)
+                .iter()
+                .all(|l| l.len() == 1)
+        );
+        assert_eq!(split_by_size(files(&[1, 2]), 8).len(), 2);
+        assert_eq!(split_by_size(files(&[1, 2]), 0), [["f2", "f1"]]);
+        assert_eq!(split_by_size(Vec::new(), 4), [[] as [String; 0]]);
+    }
+
+    #[test]
+    fn progress_of_the_streams_adds_up() {
+        let p = |bytes, rate, files| StreamProgress {
+            bytes,
+            bytes_per_sec: rate,
+            files,
+        };
+        let sum = add_up_progress(&[p(100, 10.0, 1), p(300, 30.0, 2), p(0, 0.0, 0)], 1000);
+        assert_eq!(sum.bytes, 400);
+        assert_eq!(sum.percent, 40);
+        assert!((sum.bytes_per_sec - 40.0).abs() < 1e-9);
+        assert_eq!(sum.eta, Some(Duration::from_secs(15)));
+        assert_eq!(sum.files_transferred, Some(3));
+        assert_eq!(sum.to_check, None);
+        // Nothing moving yet: no ETA. More than planned (a file grew): 100 %.
+        assert_eq!(add_up_progress(&[p(0, 0.0, 0)], 10).eta, None);
+        assert_eq!(add_up_progress(&[p(20, 1.0, 1)], 10).percent, 100);
+        assert_eq!(add_up_progress(&[], 0).percent, 100);
+    }
+
+    #[test]
+    fn every_stream_keeps_the_safety_args() {
+        let t = tempfile::tempdir().unwrap();
+        let p = exe(t.path(), "rsync");
+        for version in ["rsync  version 3.4.1", "openrsync: protocol version 29"] {
+            let r = RsyncRunner::detect_from(
+                Arc::new(FakeRunner::new(version)),
+                std::slice::from_ref(&p),
+            )
+            .unwrap()
+            .with_modify_window(1);
+            let s: Vec<String> = r
+                .stream_args(
+                    Path::new("/a"),
+                    Path::new("/b"),
+                    Some(Path::new("/ex")),
+                    "trash/T",
+                    Path::new("/list"),
+                )
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            for want in [
+                "-rlt",
+                "--safe-links",
+                "--partial-dir=.lt-rsync-partial",
+                "--backup",
+                "--backup-dir=trash/T",
+                "--exclude-from=/ex",
+                "--exclude=.lt/cache/",
+                "--modify-window=1",
+                "--stats",
+                "--timeout=60",
+                "--files-from=/list",
+            ] {
+                assert!(s.contains(&want.to_owned()), "{version}: {want} in {s:?}");
+            }
+            assert!(!s.iter().any(|a| a.starts_with("--del") || a == "--inplace"));
+            assert_eq!(&s[s.len() - 3..], ["--", "/a/", "/b/"]);
+            assert_eq!(
+                s.contains(&"--info=progress2".to_owned()),
+                r.flavor().supports_progress2()
+            );
+            // The listing is a dry run of the main pass, with no progress.
+            let l: Vec<String> = r
+                .list_args(Path::new("/a"), Path::new("/b"), None, "trash/T")
+                .into_iter()
+                .map(|s| s.into_string().unwrap())
+                .collect();
+            assert!(l.contains(&"--dry-run".to_owned()));
+            assert!(l.contains(&"--out-format=%i %l %n".to_owned()));
+            assert!(l.contains(&"--backup-dir=trash/T".to_owned()));
+            assert!(!l.contains(&"--info=progress2".to_owned()));
+            assert_eq!(&l[l.len() - 3..], ["--", "/a/", "/b/"]);
+        }
+        assert!(RsyncFlavor::Openrsync.supports_parallel());
+        assert!(
+            !RsyncFlavor::Legacy {
+                version: "2.6.9".into()
+            }
+            .supports_parallel()
+        );
+    }
+
+    #[test]
+    fn new_originals_go_in_parallel_streams_then_the_usual_passes() {
+        let (r, fake, t) = scripted("rsync  version 3.4.1", |cmd, on_line, _| {
+            if has(cmd, "--dry-run") {
+                list_into(on_line, 20);
+            } else if files_from_of(cmd).is_some() {
+                on_line("  5,000 50%  1.00MB/s 0:00:01 (xfr#2, to-chk=0/5)");
+                on_line("Number of files: 5 (reg: 5, dir: 0)");
+                on_line("Number of regular files transferred: 5");
+                on_line("Total transferred file size: 10,000 bytes");
+            } else {
+                on_line("Number of files: 41 (reg: 41, dir: 0)");
+                on_line("Number of regular files transferred: 1");
+                on_line("Total transferred file size: 7 bytes");
+            }
+            Ok(ok(0))
+        });
+        let mut seen = Vec::new();
+        let res = r
+            .sync(
+                Path::new("/s/sess"),
+                &t.path().join("dest"),
+                &[],
+                "trash/T",
+                &mut |p| seen.push(p.clone()),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let calls = fake.calls.lock().unwrap();
+        // Dry run, 4 streams, main, checksum and snapshot passes.
+        assert_eq!(calls.len(), 8, "{calls:?}");
+        assert!(has(&calls[0], "--dry-run"));
+        assert!(calls[1..5].iter().all(|c| files_from_of(c).is_some()));
+        assert!(calls[5..].iter().all(|c| files_from_of(c).is_none()));
+        // The streams share the originals, each once, sidecars and .lt/ left out.
+        let lists = fake.lists.lock().unwrap();
+        assert_eq!(lists.len(), 4);
+        assert!(lists.iter().all(|l| l.len() == 5), "{lists:?}");
+        let mut all = lists.concat();
+        all.sort();
+        let want: Vec<String> = (1..=20).map(|i| format!("Capture/DSC{i:04}.ARW")).collect();
+        assert_eq!(all, want);
+        // What was sent adds up over every stream and pass; what was checked is
+        // the main pass's.
+        assert_eq!(
+            res.stats,
+            RunStats {
+                bytes_transferred: Some(4 * 10_000 + 3 * 7),
+                files_transferred: Some(4 * 5 + 3),
+                files_checked: Some(41),
+            }
+        );
+        // One progress figure for all streams: of the 210,000 bytes they were given.
+        let last = seen.iter().rfind(|p| p.to_check.is_none()).unwrap();
+        assert_eq!(last.bytes, 20_000);
+        assert_eq!(last.percent, 9);
+        assert_eq!(last.files_transferred, Some(8));
+        assert!((last.bytes_per_sec - 4e6).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_usual_passes_alone_when_streams_are_not_worth_it() {
+        let script = |n: u64| {
+            move |cmd: &CommandSpec, on_line: &mut dyn FnMut(&str), _: &AtomicBool| {
+                if has(cmd, "--dry-run") {
+                    list_into(on_line, n);
+                }
+                Ok(ok(0))
+            }
+        };
+        // A handful of originals: the dry run, then the usual three passes.
+        let (r, fake, t) = scripted(
+            "rsync  version 3.4.1",
+            script(MIN_PARALLEL_FILES as u64 - 1),
+        );
+        sync_into(&r, &t).unwrap();
+        assert_eq!(fake.calls.lock().unwrap().len(), 4);
+        assert!(fake.lists.lock().unwrap().is_empty());
+        // One stream asked for: no dry run at all.
+        let (r, fake, t) = scripted("rsync  version 3.4.1", script(50));
+        sync_into(&r.with_streams(1), &t).unwrap();
+        assert_eq!(fake.calls.lock().unwrap().len(), 3);
+        // rsync 2: no parallel copy.
+        let (r, fake, t) = scripted("rsync  version 2.6.9", script(50));
+        sync_into(&r, &t).unwrap();
+        assert_eq!(fake.calls.lock().unwrap().len(), 3);
+        // No destination folder yet: the streams would race to create it.
+        let (r, fake, t) = scripted("rsync  version 3.4.1", script(50));
+        std::fs::remove_dir(t.path().join("dest")).unwrap();
+        sync_into(&r, &t).unwrap();
+        assert_eq!(fake.calls.lock().unwrap().len(), 3);
+        // openrsync runs them: here as many streams as files, one file each.
+        let (r, fake, t) = scripted("openrsync: protocol version 29", script(8));
+        sync_into(&r.with_streams(8), &t).unwrap();
+        assert_eq!(fake.calls.lock().unwrap().len(), 1 + 8 + 3);
+        // A dry run that fails (or can't start) leaves it to the usual passes.
+        for fail in [Some(12), None] {
+            let (r, fake, t) = scripted("rsync  version 3.4.1", move |cmd, on_line, _| {
+                if has(cmd, "--dry-run") {
+                    list_into(on_line, 50);
+                    return fail
+                        .map_or_else(|| Err(io::Error::other("spawn failed")), |c| Ok(ok(c)));
+                }
+                Ok(ok(0))
+            });
+            sync_into(&r, &t).unwrap();
+            assert_eq!(fake.calls.lock().unwrap().len(), 4, "{fail:?}");
+        }
+    }
+
+    #[test]
+    fn stream_exits_count_like_the_main_pass() {
+        let stream_exit = |code: Option<i32>, stderr: &'static str| {
+            scripted("rsync  version 3.4.1", move |cmd, on_line, stop| {
+                if has(cmd, "--dry-run") {
+                    list_into(on_line, 20);
+                    return Ok(ok(0));
+                }
+                let Some(list) = files_from_of(cmd) else {
+                    return Ok(ok(0));
+                };
+                // The stream holding DSC0020 (the biggest, so the first list) fails;
+                // the others wait until they're stopped.
+                if std::fs::read_to_string(list).unwrap().contains("DSC0020") {
+                    return Ok(CommandOutput {
+                        code,
+                        stderr: stderr.into(),
+                    });
+                }
+                if code == Some(11) {
+                    let t0 = std::time::Instant::now();
+                    while !stop.load(Ordering::Relaxed) {
+                        assert!(t0.elapsed() < Duration::from_secs(10), "never stopped");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    return Ok(CommandOutput {
+                        code: None,
+                        stderr: String::new(),
+                    });
+                }
+                Ok(ok(0))
+            })
+        };
+        // Destination trouble fails the run, stops the other streams, and the
+        // failure (not a stopped stream) is what's reported; no main pass runs.
+        let (r, fake, t) = stream_exit(Some(11), "rsync: write failed: No space left on device");
+        match sync_into(&r, &t) {
+            Err(ArchiveError::Rsync {
+                code: Some(11),
+                stderr,
+            }) => assert!(stderr.contains("No space"), "{stderr}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fake.calls.lock().unwrap().len(), 5);
+        // A file gone since the dry run (rsync 3: exit 23, sender side) is the main
+        // pass's to report: it isn't listed as skipped.
+        let (r, _, t) = stream_exit(
+            Some(23),
+            "rsync: [sender] link_stat \"/s/sess/Capture/DSC0020.ARW\" failed: No such file or directory (2)",
+        );
+        let res = sync_into(&r, &t).unwrap();
+        assert!(res.skipped.is_empty(), "{res:?}");
+        // Vanished while sent: the usual warning, once.
+        let (r, _, t) = stream_exit(Some(24), "file has vanished: x");
+        assert_eq!(sync_into(&r, &t).unwrap().warnings.len(), 1);
+        // A stream that can't start fails the run.
+        let (r, _, t) = scripted("rsync  version 3.4.1", |cmd, on_line, _| {
+            if has(cmd, "--dry-run") {
+                list_into(on_line, 20);
+            } else if files_from_of(cmd).is_some() {
+                return Err(io::Error::other("spawn failed"));
+            }
+            Ok(ok(0))
+        });
+        assert!(matches!(sync_into(&r, &t), Err(ArchiveError::Io { .. })));
+    }
+
+    #[test]
+    fn stop_stops_every_stream() {
+        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (r2, s2) = (running.clone(), stopped.clone());
+        let (r, fake, t) = scripted("rsync  version 3.4.1", move |cmd, on_line, stop| {
+            if has(cmd, "--dry-run") {
+                list_into(on_line, 20);
+                return Ok(ok(0));
+            }
+            r2.fetch_add(1, Ordering::SeqCst);
+            let t0 = std::time::Instant::now();
+            while !stop.load(Ordering::Relaxed) {
+                assert!(t0.elapsed() < Duration::from_secs(10), "never stopped");
+                on_line("  1,000 1%  1.00MB/s 0:01:00 (xfr#0, to-chk=5/5)");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            s2.fetch_add(1, Ordering::SeqCst);
+            Ok(CommandOutput {
+                code: None,
+                stderr: String::new(),
+            })
+        });
+        let cancel = AtomicBool::new(false);
+        let t0 = std::time::Instant::now();
+        let res = std::thread::scope(|s| {
+            s.spawn(|| {
+                while running.load(Ordering::SeqCst) < 4 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                cancel.store(true, Ordering::Relaxed);
+            });
+            r.sync(
+                Path::new("/s/sess"),
+                &t.path().join("dest"),
+                &[],
+                "trash/T",
+                &mut |_| {},
+                &cancel,
+            )
+        });
+        assert!(matches!(res, Err(ArchiveError::Cancelled)), "{res:?}");
+        assert_eq!(stopped.load(Ordering::SeqCst), 4, "every stream stopped");
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert_eq!(fake.calls.lock().unwrap().len(), 5, "no pass after a Stop");
+        // Stopped during the dry run: nothing else runs.
+        let (r, fake, t) = scripted("rsync  version 3.4.1", |_, _, _| Ok(ok(0)));
+        let res = r.sync(
+            Path::new("/s/sess"),
+            &t.path().join("dest"),
+            &[],
+            "trash/T",
+            &mut |_| {},
+            &AtomicBool::new(true),
+        );
+        assert!(matches!(res, Err(ArchiveError::Cancelled)));
+        assert_eq!(fake.calls.lock().unwrap().len(), 1);
     }
 }
