@@ -362,3 +362,62 @@ compare one's own runs, and are never on a public board.
 
 No results are in the repo. Run `bench/compare.sh` (bench/README.md) and keep the
 `report.md` it writes together with the `results/` folder.
+
+## Archive
+
+How fast the archive copies a session to a folder target with rsync, and why it
+copies new originals in several rsyncs at once (lt-archive `PARALLEL_STREAMS`).
+
+**Setup.** A Mac mini (M4 Pro) on 10 GbE, archiving to an NFS (v3) share on a NAS on
+the same LAN. The session is 200 unique Sony A9 ARWs (copies of the sample files with
+a few bytes changed, about 49 MB each, 9.9 GB) with a JSON sidecar each.
+
+**Runs.** `crates/lt-archive/tests/rsync_throughput.rs` (ignored; it takes the session,
+the target folder, the rsync binary and the stream count from `LT_ARCHIVE_*`
+variables) times one `RsyncRunner::sync`, every pass, and divides the bytes sent
+(from `--stats`) by that time. For each rsync and stream count, three times, in turn:
+
+- **full**: the session into a new, empty folder on the share;
+- **incremental**: 20 more ARWs (0.99 GB) added to the session, archived again;
+- **no change**: archived again with nothing new (what the dry run costs).
+
+The runs were interleaved (each repetition goes through every rsync and stream
+count before the next), and a `sync(1)` after each run added at most 0.13 s.
+"1 stream" is the archive as it was before the parallel copy: the main pass alone,
+no dry run. Medians, MB/s:
+
+| rsync | streams | full | incremental |
+|---|---|---|---|
+| rsync 3.4 (Homebrew) | 1 | 267 | 217 |
+| | 2 | 471 | 264 |
+| | **4** | **508** | **395** |
+| | 8 | 469 | 447 |
+| openrsync (macOS) | 1 | 171 | 121 |
+| | 2 | 240 | 244 |
+| | **4** | **448** | **375** |
+| | 8 | 451 | 412 |
+
+A run with nothing new took 0.2–0.6 s with any stream count: the dry run costs a scan
+of the session and the target, about the same as the main pass, which then finds
+nothing to send.
+
+Single runs spread widely (rsync 3, 4 streams, full: 368, 508 and 514 MB/s). 8 streams
+were no faster than 4 on a full copy and gave the two slowest runs of the whole set
+(144 and 283 MB/s), so the default is 4. That is also what a 2026 test between two
+volumes on a NAS found (4 streams 1.7–2x, 8 no better, with higher write latency on
+the NAS).
+
+For scale, without rsync and timed up to a `sync(1)` after the writes (three runs
+each): one `dd` writer, 1000 MiB with `bs=1m`, did 868–996 MB/s; four concurrent
+writers of 500 MiB each did 1032–1057 MB/s combined; `cp -R` of the 20 extra ARWs
+did 410–428 MB/s.
+
+**The NFS client has to allow asynchronous writes.** The same runs were first made on a
+Mac whose NFS client wrote synchronously (`vfs.generic.nfs.client.allow_async=0`).
+There every write path topped out at 30–40 MB/s, so neither streams nor the rsync
+flavour made any difference. In single runs: rsync 3 did 36, 34, 31 and 28 MB/s full
+with 1, 2, 4 and 8 streams, and openrsync did 39 MB/s with 1 stream. Raw writes
+did the same: one `dd` writer of 1000 MiB did 27–42 MB/s, four concurrent writers
+36 MB/s combined, and `cp` of one 50 MB ARW took 1.26 s. Turning that sysctl on and
+mounting the share with `-o async` (the export was already async) took raw writes to
+about 1 GB/s. The tables above were measured with that setting.
