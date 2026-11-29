@@ -379,6 +379,61 @@ fn real_rsync_archives_safely() {
     );
 }
 
+/// One-way: an original removed from the session (deleted, or moved to the macOS
+/// Trash) stays in the archive where it was, unchanged, however many runs follow.
+#[test]
+fn real_rsync_keeps_an_original_removed_from_the_session() {
+    let Ok(rsync) = RsyncRunner::detect(Arc::new(SystemRunner)) else {
+        return;
+    };
+    let t = tempfile::tempdir().unwrap();
+    let s = session(t.path());
+    fs::write(s.join("Capture/DSC3.ARW"), b"raw three").unwrap();
+    fs::write(
+        s.join("Capture/.lt/settings/DSC3.ARW.json"),
+        b"{\"rating\":5}",
+    )
+    .unwrap();
+    let root = t.path().join("archive");
+    fs::create_dir(&root).unwrap();
+    let a = Archiver::new(rsync, Some(Arc::new(Snap(Mutex::new(0), false))));
+    let target = ArchiveTarget::new(&root);
+    let first = a
+        .archive(&s, &target, now(), &mut |_| {}, &AtomicBool::new(false))
+        .unwrap();
+    let d = &first.dest;
+    assert_eq!(fs::read(d.join("Capture/DSC3.ARW")).unwrap(), b"raw three");
+
+    fs::remove_file(s.join("Capture/DSC3.ARW")).unwrap();
+    fs::remove_file(s.join("Capture/.lt/settings/DSC3.ARW.json")).unwrap();
+    for hours in [1, 2] {
+        let out = a
+            .archive(
+                &s,
+                &target,
+                now() + Duration::from_secs(3600 * hours),
+                &mut |_| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(&out.dest, d, "same archive folder");
+        assert_eq!(
+            fs::read(d.join("Capture/DSC3.ARW")).unwrap(),
+            b"raw three",
+            "the archived original stays where it was, unchanged"
+        );
+        assert_eq!(
+            fs::read(d.join("Capture/.lt/settings/DSC3.ARW.json")).unwrap(),
+            b"{\"rating\":5}",
+            "and so do its edits"
+        );
+        assert!(
+            !d.join(&out.backup_dir).join("Capture/DSC3.ARW").exists(),
+            "not moved to the archive trash either"
+        );
+    }
+}
+
 /// Thousands of rejected originals: one `--exclude-from` file, a short command line.
 #[test]
 fn many_excludes_go_through_a_file() {
