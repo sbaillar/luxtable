@@ -205,18 +205,51 @@ pub fn filename_sequence(path: String) -> Result<Option<u64>, DsError> {
     guard(|| Ok(lt_raw::filename_sequence(&PathBuf::from(path))))
 }
 
+/// The stamp of the helper file the app checked against its pinned hash (`fstat` of
+/// the file it hashed): the device and inode, the length, and the modification and
+/// status-change times in ns since the epoch (`lt_raw::HelperStamp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct HelperStamp {
+    pub device: u64,
+    pub inode: u64,
+    pub size: u64,
+    pub modified_ns: i64,
+    pub changed_ns: i64,
+}
+
+impl From<HelperStamp> for lt_raw::HelperStamp {
+    fn from(s: HelperStamp) -> Self {
+        Self {
+            device: s.device,
+            inode: s.inode,
+            size: s.size,
+            modified_ns: s.modified_ns,
+            changed_ns: s.changed_ns,
+        }
+    }
+}
+
 /// Use the rawler helper program at `path` for the formats and cameras the native
 /// decoders don't cover (`lt_raw::helper`); `None` stops using one. A helper must
 /// answer first: the rawler version it links, or an error (and the helper in use
-/// stays as it was).
+/// stays as it was). With a `stamp`, the helper runs only while the file at `path`
+/// still carries it: one replaced or written to since the app checked it is refused.
 #[uniffi::export]
-pub fn set_rawler_helper(path: Option<String>) -> Result<Option<String>, DsError> {
+pub fn set_rawler_helper(
+    path: Option<String>,
+    stamp: Option<HelperStamp>,
+) -> Result<Option<String>, DsError> {
     guard(|| {
         let Some(path) = path.map(PathBuf::from) else {
             lt_raw::set_rawler_helper(None);
+            lt_raw::pin_rawler_helper(None);
             return Ok(None);
         };
-        let info = lt_raw::helper::check(&path)?;
+        // Pinned before the first run, so that run is of the checked file too.
+        let was = lt_raw::pin_rawler_helper(stamp.map(|s| (path.clone(), s.into())));
+        let info = lt_raw::helper::check(&path).inspect_err(|_| {
+            lt_raw::pin_rawler_helper(was);
+        })?;
         lt_raw::set_rawler_helper(Some(path));
         Ok(Some(info.rawler))
     })
@@ -226,6 +259,61 @@ pub fn set_rawler_helper(path: Option<String>) -> Result<Option<String>, DsError
 mod tests {
     use super::*;
     use futures_executor::block_on;
+
+    /// A stand-in helper that answers `info` (status 0, a 27-byte JSON part).
+    fn fake_helper(dir: &std::path::Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        let body = r#"printf '\000\033\000\000\000\000\000\000\000{"protocol":1,"rawler":"x"}'"#;
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn stamp_of(p: &std::path::Path) -> HelperStamp {
+        let s = lt_raw::HelperStamp::of(p).unwrap();
+        HelperStamp {
+            device: s.device,
+            inode: s.inode,
+            size: s.size,
+            modified_ns: s.modified_ns,
+            changed_ns: s.changed_ns,
+        }
+    }
+
+    /// One test: the helper setting and its pin are process-wide.
+    #[test]
+    fn a_stamped_helper_is_used_only_as_the_file_the_app_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |p: &PathBuf| Some(p.to_string_lossy().into_owned());
+        // The stamp of another file: refused before it runs; nothing stays pinned.
+        let swapped = fake_helper(dir.path(), "swapped");
+        let mut wrong = stamp_of(&swapped);
+        wrong.inode += 1;
+        let e = set_rawler_helper(path(&swapped), Some(wrong)).unwrap_err();
+        assert!(
+            format!("{e:?}").contains("changed since Luxtable checked it"),
+            "{e:?}"
+        );
+        assert_eq!(lt_raw::pin_rawler_helper(None), None);
+
+        // The file that was checked: used, and pinned to that file.
+        let good = fake_helper(dir.path(), "good");
+        let stamp = stamp_of(&good);
+        assert_eq!(
+            set_rawler_helper(path(&good), Some(stamp)).unwrap(),
+            Some("x".into())
+        );
+        assert_eq!(lt_raw::rawler_helper(), Some(good.clone()));
+        let pinned = lt_raw::pin_rawler_helper(None);
+        assert_eq!(pinned, Some((good.clone(), stamp.into())));
+        lt_raw::pin_rawler_helper(pinned);
+
+        // No helper: nothing set, nothing pinned.
+        assert_eq!(set_rawler_helper(None, None).unwrap(), None);
+        assert_eq!(lt_raw::pin_rawler_helper(None), None);
+        assert_ne!(lt_raw::rawler_helper(), Some(good));
+    }
 
     #[test]
     fn missing_and_non_raw_files_error_cleanly() {

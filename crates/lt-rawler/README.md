@@ -28,9 +28,15 @@ Nikon "High Efficiency" NEFs (Z 8, Z 9) don't develop either way: rawler can't d
   says it needs the helper. Luxtable downloads `luxtable-rawler-macos-arm64` from this
   repository's GitHub releases, checks its SHA-256 against the value built into the app,
   and installs it in `~/Library/Application Support/Luxtable/Helpers/`.
-- **From source:** `scripts/build-rawler-helper.sh --install` (needs Rust).
-- **Somewhere else:** set `LT_RAWLER_HELPER=/path/to/luxtable-rawler` in Luxtable's
-  environment.
+- **From source:** `scripts/build-rawler-helper.sh --install` (needs Rust). Luxtable
+  runs only the helper whose SHA-256 it pins (`RawlerHelper.release` in
+  `app/Sources/LuxtableCore/Live/RawlerHelper.swift`), checked at every launch. A helper
+  you built yourself has another hash: put the hash and size the script prints into
+  `RawlerHelper.release` and build the app (`scripts/build-app.sh`), or use the next way.
+- **Somewhere else:** set `LT_RAWLER_HELPER=/path/to/luxtable-rawler` in the environment
+  of a development build of Luxtable (a debug build, or `LT_DEV_TOOLS=1
+  scripts/build-app.sh`), or of the `lt-remote` CLI. The app as released ignores it: it
+  never runs a program its environment names.
 
 Remove it in Settings ▸ RAW, or by deleting the file. Nothing else changes: photos that
 need it go back to their embedded previews.

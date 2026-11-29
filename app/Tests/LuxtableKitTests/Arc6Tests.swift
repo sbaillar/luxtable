@@ -288,6 +288,7 @@ final class RecordingArchive: ArchiveService, @unchecked Sendable {
         let store = RustSessionStore(recents: RecentFolders(defaults: UserDefaults(suiteName: testSuiteName())!),
                                      storeBase: tmp.appendingPathComponent("stores"))
         let info = try await store.add(folder: dir)
+        try await store.archiveThisFolder(info) // a folder opened in place is archived only when asked
         let box = Box(ArchiveSettingsSnapshot(enabled: true, target: target.path, intervalMinutes: 60))
         let service = RustArchiveService(initial: box.snapshot, settings: { box.snapshot },
                                          handles: { await store.archiveHandle(for: $0) },

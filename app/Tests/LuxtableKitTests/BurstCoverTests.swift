@@ -73,6 +73,31 @@ private func burstPhotos() -> [Photo] {
         #expect(StackCoverFile.url(inStore: dir).path.hasSuffix("/.lt/settings/stacks.json"))
     }
 
+    /// A session folder can come from someone else: `stacks.json` is read only when it is
+    /// a regular file of a sane size (never a link, a pipe, or gigabytes into memory).
+    @Test func aStacksFileThatIsALinkOrTooLargeIsNotRead() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("stacks.json")
+        // Sparse: a file of the limit plus one byte costs nothing to make.
+        #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let h = try FileHandle(forWritingTo: url)
+        try h.truncate(atOffset: UInt64(StackCoverFile.maxBytes) + 1)
+        try h.close()
+        #expect(throws: CocoaError.self) { try StackCoverFile.read(url) }
+        try FileManager.default.removeItem(at: url)
+
+        let real = dir.appendingPathComponent("elsewhere.json")
+        try StackCoverFile.write([StackCover(members: ids([1, 2]), cover: PhotoID(2))], to: real)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: real)
+        #expect(throws: CocoaError.self) { try StackCoverFile.read(url) }
+        try FileManager.default.removeItem(at: url)
+
+        #expect(mkfifo(url.path, 0o644) == 0)
+        #expect(throws: CocoaError.self) { try StackCoverFile.read(url) } // and it doesn't wait for a writer
+        #expect(try StackCoverFile.read(real).count == 1, "the file itself still reads")
+    }
+
     @Test func unreadableOrUnwritableFilesThrow() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

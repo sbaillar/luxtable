@@ -379,6 +379,7 @@
 "A count after “next” moves only at the end of a phrase or before “photos”: “next three stars” is next, then three stars. “next to” and “skip for” do nothing." = "“next” の後の数は、フレーズの最後か “photos” の前にある場合にのみ移動数になります：“next three stars” は「次へ」の後に「星 3 つ」です。“next to” と “skip for” は何もしません。";
 "A dark photo" = "暗い写真";
 "A different card is in the reader. It was scanned again; check the selection and import." = "リーダーに別のカードが挿入されています。再スキャンしたので、選択内容を確認して読み込んでください。";
+"A folder you open is archived only when you choose this. Everything in the folder is then copied to the archive, like a session." = "開いたフォルダは、これを選択した場合にのみアーカイブされます。その後、フォルダ内のすべてがセッションと同様にアーカイブにコピーされます。";
 "A full-size JPEG with every edit, in the session's Developed folder; the archive carries it to Immich" = "すべての編集を反映したフルサイズの JPEG をセッションの Developed フォルダに保存します。アーカイブによって Immich に転送されます";
 "A landscape: richer colour and crisper detail." = "風景：より豊かな色と鮮明なディテール。";
 "A landscape: warm, late-day light." = "風景：暖かい夕方の光。";
@@ -563,6 +564,7 @@
 "Approve" = "承認";
 "Approximate" = "近似";
 "Archive" = "アーカイブ";
+"Archive This Folder" = "このフォルダをアーカイブ";
 "Archive every open session now" = "開いているすべてのセッションを今すぐアーカイブ";
 "Archive folder" = "アーカイブフォルダ";
 "Archive off" = "アーカイブオフ";
@@ -1599,6 +1601,8 @@
 "Luxtable is already running or still closing" = "Luxtable はすでに起動中か、まだ終了処理中です";
 "Luxtable isn’t allowed to read your Photos library. Turn it on in System Settings ▸ Privacy & Security ▸ Photos, then try again." = "Luxtable には写真ライブラリを読み取る許可がありません。「システム設定」▸「プライバシーとセキュリティ」▸「写真」でオンにしてから、もう一度お試しください。";
 "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar." = "Luxtable の外観はそのままです。パネル、キー、いくつかの名前を手が慣れている場所に移動するだけです。「設定」▸「使い慣れた操作」でいつでも変更できます。";
+"Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable はこのフォルダとそのサブフォルダ内の写真を一覧表示し、レーティングや編集内容をフォルダ内の .lt という隠しフォルダに保存します。写真自体は変更されません。";
+"Luxtable opened this card by itself, so it hasn’t read its photos yet." = "Luxtable がこのカードを自動的に開いたため、まだ写真を読み込んでいません。";
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable は RealESRGAN_x2plus（BSD 3-Clause License、67 MB）を作者の GitHub リリースからダウンロードして変換し、この Mac に保存します（約 34 MB）。その学習データ（DIV2K、Flickr2K、OST）は非営利の研究目的でのみ利用が許諾されています。Luxtable の Apache-2.0 ライセンスはこれらの条件に優先しません。条件の遵守はユーザの責任となります。詳しくは“Luxtable” ▸ “Luxtable について”を参照してください。";
 "Luxtable's own phrase rules" = "Luxtable 独自のフレーズルール";
 "Luxtable, or nothing yet" = "Luxtable、またはまだなし";
@@ -1899,6 +1903,7 @@
 "Open Session" = "セッションを開く";
 "Open System Settings" = "システム設定を開く";
 "Open a session" = "セッションを開く";
+"Open as Session" = "セッションとして開く";
 "Open as Session…" = "セッションとして開く…";
 "Open in" = "開く場所";
 "Open in Session" = "セッションで開く";
@@ -1910,6 +1915,7 @@
 "Open the import sheet when a card is inserted" = "カードが挿入されたら読み込みシートを開く";
 "Open the session to search it." = "検索するにはセッションを開いてください。";
 "Open “%@” as Session…" = "「%@」をセッションとして開く…";
+"Open “%@” as a session?" = "「%@」をセッションとして開きますか？";
 "Opened %@" = "%@ を開きました";
 "Opened Sessions" = "開いたセッション";
 "Opening %@" = "%@ を開いています";
@@ -2364,6 +2370,7 @@
 "Show History" = "履歴を表示";
 "Show Map" = "マップを表示";
 "Show Only %@" = "%@ だけを表示";
+"Show Previews" = "プレビューを表示";
 "Show Selected" = "選択項目を表示";
 "Show Selection in Viewer" = "選択範囲をビューアに表示";
 "Show Welcome Again" = "ようこそ画面をもう一度表示";
@@ -2624,6 +2631,7 @@
 "The import didn’t report back. Nothing was deleted from the card; import again to continue." = "読み込みから応答がありませんでした。カードからは何も削除されていません。続けるにはもう一度読み込んでください。";
 "The import into “%@” didn’t finish: %lld files verified, %lld left. " = "「%1$@」への読み込みは完了しませんでした：%2$lld 個のファイルを検証済み、残り %3$lld 個。 ";
 "The import into “%@” didn’t finish: 1 file verified, %lld left. " = "「%1$@」への読み込みは完了しませんでした：1 個のファイルを検証済み、残り %2$lld 個。 ";
+"The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW." = "インストールされている RAW ヘルパーは、このバージョンの Luxtable が使用するものではありません。「設定」▸「RAW」でもう一度ダウンロードしてください。";
 "The keys couldn't be removed from your Keychain." = "キーをキーチェーンから削除できませんでした。";
 "The keys couldn't be saved in the Keychain." = "キーをキーチェーンに保存できませんでした。";
 "The keys were removed from your Keychain." = "キーをキーチェーンから削除しました。";
@@ -3171,6 +3179,7 @@
 "“%@” already exists in %@." = "「%1$@」は %2$@ にすでに存在します。";
 "“%@” already means %@." = "「%1$@」はすでに%2$@を意味しています。";
 "“%@” can’t be heard as one command: try other words (“photo”, “number” and “the next” at the start are taken)." = "「%@」は 1 つのコマンドとして聞き取れません：別の言葉を試してください（先頭の “photo”、“number”、“the next” は予約済みです）。";
+"“%@” can’t be opened as a session: choose a folder of photos, not your home folder, a whole disk or a hidden folder." = "「%@」はセッションとして開けません。ホームフォルダ、ディスク全体、隠しフォルダではなく、写真のフォルダを選択してください。";
 "“%@” couldn't be saved" = "「%@」を保存できませんでした";
 "“%@” found at %@" = "「%1$@」が %2$@ に見つかりました";
 "“%@” goes to the macOS Trash and leaves this session, with its edits." = "「%@」は macOS のゴミ箱に移動し、編集内容とともにこのセッションから外れます。";
@@ -3184,6 +3193,7 @@
 "“%@” is already your phrase for %@." = "「%1$@」はすでに%2$@のマイフレーズです。";
 "“%@” is already your phrase for %@; remove it first." = "「%1$@」はすでに%2$@のマイフレーズです。先に削除してください。";
 "“%@” is claimed by %@; neither is used" = "「%1$@」は %2$@ によって要求されているため、どちらも使用されません";
+"“%@” is in this folder, and Luxtable opens whole folders." = "「%@」はこのフォルダ内にあります。Luxtable はフォルダ単位で開きます。";
 "“%@” is reserved." = "「%@」は予約されています。";
 "“%@” is still open: %lld changes couldn’t be saved (%@)" = "「%1$@」は開いたままです：%2$lld 件の変更を保存できませんでした（%3$@）";
 "“%@” is still open: 1 change couldn’t be saved (%@)" = "「%1$@」は開いたままです：1 件の変更を保存できませんでした（%2$@）";

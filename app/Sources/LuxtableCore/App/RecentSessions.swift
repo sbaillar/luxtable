@@ -1,4 +1,5 @@
 import Foundation
+import LuxtableFFI
 
 /// Stores whose session list is the recent-folders list (live mode, the folder
 /// store): Sessions ▸ "Remove from List" forgets an entry (L12). The folder
@@ -21,7 +22,24 @@ extension AppModel {
         guard canRemoveFromList(s), let store = sessions as? any RecentSessionsEditing else { return }
         await store.removeFromRecents(s)
         await search.sessionForgotten(s) // [search] not offered in All Sessions results either
+        await forgetDevelopedThumbnails(of: [s])
         await reloadSessions()
+    }
+
+    /// The developed thumbnails Luxtable keeps of `sessions`' photos in its own support
+    /// folder go when the sessions leave the list (the Library knows which they are).
+    /// Nothing in a session's folder or store is touched.
+    func forgetDevelopedThumbnails(of sessions: [SessionInfo]) async {
+        guard !sessions.isEmpty, let backend = library.backend, let cache = tools as? any DevelopedThumbnailForgetting,
+              let overview = try? await backend.overview() else { return }
+        let roots = Set(sessions.map { RecentFolders.canonical($0.url).path })
+        let ids = overview.sessions.filter { roots.contains(RecentFolders.canonical(URL(fileURLWithPath: $0.root)).path) }.map(\.id)
+        guard !ids.isEmpty else { return }
+        let all = LibraryQueryRecord(sessions: ids, fromMs: nil, toMs: nil, minRating: 0, unrated: false, labels: [],
+                                     pick: .all, cameras: [], keywords: [], text: "", collection: nil,
+                                     sort: .captured, descending: false)
+        guard let page = try? await backend.query(all, first: 0), let items = try? await backend.items(page.ids) else { return }
+        await cache.forgetThumbnails(ofVariants: Set(items.map(\.variant)))
     }
 
     /// Sessions-list subtitle: photo count and where the folder is (`~` for home).
@@ -93,6 +111,8 @@ extension AppModel {
             keep += sessionList.filter { $0.id != currentSession?.id && pending.contains($0.url.standardizedFileURL.path) }
         }
         await store.clearRecents(keeping: keep)
+        let kept = Set(keep.map(\.id))
+        await forgetDevelopedThumbnails(of: sessionList.filter { !kept.contains($0.id) })
         await reloadSessions()
     }
 

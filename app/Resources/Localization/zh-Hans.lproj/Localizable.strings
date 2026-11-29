@@ -379,6 +379,7 @@
 "A count after “next” moves only at the end of a phrase or before “photos”: “next three stars” is next, then three stars. “next to” and “skip for” do nothing." = "“next”后面的数字只有在短语末尾或“photos”之前才会移动：“next three stars”表示下一张，然后评 3 星。“next to”和“skip for”不起作用。";
 "A dark photo" = "暗调照片";
 "A different card is in the reader. It was scanned again; check the selection and import." = "读卡器中是另一张存储卡。已重新扫描；请检查所选内容并导入。";
+"A folder you open is archived only when you choose this. Everything in the folder is then copied to the archive, like a session." = "你打开的文件夹只有在选择此项后才会归档。之后，文件夹中的所有内容都会像会话一样拷贝到归档。";
 "A full-size JPEG with every edit, in the session's Developed folder; the archive carries it to Immich" = "一张包含所有编辑的全尺寸 JPEG，位于会话的“Developed”文件夹中；归档会将其带到 Immich";
 "A landscape: richer colour and crisper detail." = "风景：更浓郁的色彩和更清晰的细节。";
 "A landscape: warm, late-day light." = "风景：温暖的傍晚光线。";
@@ -563,6 +564,7 @@
 "Approve" = "批准";
 "Approximate" = "近似";
 "Archive" = "归档";
+"Archive This Folder" = "归档此文件夹";
 "Archive every open session now" = "立即归档所有打开的会话";
 "Archive folder" = "归档文件夹";
 "Archive off" = "归档已关闭";
@@ -1599,6 +1601,8 @@
 "Luxtable is already running or still closing" = "Luxtable 已在运行或仍在关闭";
 "Luxtable isn’t allowed to read your Photos library. Turn it on in System Settings ▸ Privacy & Security ▸ Photos, then try again." = "Luxtable 无权读取你的照片图库。请在“系统设置”▸“隐私与安全性”▸“照片”中开启，然后重试。";
 "Luxtable keeps its own look. This only moves panels, keys and a few names to where your hands expect them. Change it any time in Settings ▸ Familiar." = "Luxtable 保持自己的外观。这只会将面板、按键和一些名称移到你习惯的位置。随时可在“设置”▸“熟悉”中更改。";
+"Luxtable lists the photos in this folder and its subfolders, and keeps its ratings and edits in a hidden folder named .lt inside it. Your photos are not changed." = "Luxtable 会列出此文件夹及其子文件夹中的照片，并将评星级和编辑存储在其中名为 .lt 的隐藏文件夹里。你的照片不会被更改。";
+"Luxtable opened this card by itself, so it hasn’t read its photos yet." = "Luxtable 自动打开了这张卡，因此尚未读取其中的照片。";
 "Luxtable will download RealESRGAN_x2plus (BSD 3-Clause License, 67 MB) from its authors’ GitHub release, convert it and keep it on this Mac (about 34 MB). Its training data (DIV2K, Flickr2K, OST) is licensed for non-commercial research only. Luxtable's Apache-2.0 licence doesn't override those terms; complying with them is up to you. Details are in Luxtable ▸ About Luxtable." = "Luxtable 将从其作者的 GitHub 发布页下载 RealESRGAN_x2plus（BSD 3-Clause 许可证，67 MB），转换后保存在此 Mac 上（约 34 MB）。其训练数据（DIV2K、Flickr2K、OST）仅授权用于非商业研究。Luxtable 的 Apache-2.0 许可证不会覆盖这些条款；是否遵守这些条款由你自行负责。详细信息请参阅“Luxtable ▸ 关于 Luxtable”。";
 "Luxtable's own phrase rules" = "Luxtable 自有的短语规则";
 "Luxtable, or nothing yet" = "Luxtable，或暂无";
@@ -1899,6 +1903,7 @@
 "Open Session" = "打开会话";
 "Open System Settings" = "打开系统设置";
 "Open a session" = "打开会话";
+"Open as Session" = "作为会话打开";
 "Open as Session…" = "作为会话打开…";
 "Open in" = "打开方式";
 "Open in Session" = "在会话中打开";
@@ -1910,6 +1915,7 @@
 "Open the import sheet when a card is inserted" = "插入存储卡时打开导入面板";
 "Open the session to search it." = "打开会话以进行搜索。";
 "Open “%@” as Session…" = "将“%@”作为会话打开…";
+"Open “%@” as a session?" = "将“%@”作为会话打开？";
 "Opened %@" = "已打开%@";
 "Opened Sessions" = "已打开的会话";
 "Opening %@" = "正在打开%@";
@@ -2364,6 +2370,7 @@
 "Show History" = "显示历史记录";
 "Show Map" = "显示地图";
 "Show Only %@" = "仅显示%@";
+"Show Previews" = "显示预览";
 "Show Selected" = "显示所选项";
 "Show Selection in Viewer" = "在查看器中显示所选内容";
 "Show Welcome Again" = "再次显示欢迎屏幕";
@@ -2624,6 +2631,7 @@
 "The import didn’t report back. Nothing was deleted from the card; import again to continue." = "导入未返回结果。未从存储卡中删除任何内容；再次导入即可继续。";
 "The import into “%@” didn’t finish: %lld files verified, %lld left. " = "导入到“%@”未完成：已验证 %lld 个文件，剩余 %lld 个。 ";
 "The import into “%@” didn’t finish: 1 file verified, %lld left. " = "导入到“%@”未完成：已验证 1 个文件，剩余 %lld 个。 ";
+"The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW." = "已安装的 RAW 助手不是此版本 Luxtable 使用的版本。请在“设置”▸“RAW”中重新下载。";
 "The keys couldn't be removed from your Keychain." = "无法从你的钥匙串中移除密钥。";
 "The keys couldn't be saved in the Keychain." = "无法将密钥存储到钥匙串中。";
 "The keys were removed from your Keychain." = "密钥已从你的钥匙串中移除。";
@@ -3171,6 +3179,7 @@
 "“%@” already exists in %@." = "“%@”已存在于%@中。";
 "“%@” already means %@." = "“%1$@”已表示%2$@。";
 "“%@” can’t be heard as one command: try other words (“photo”, “number” and “the next” at the start are taken)." = "“%@”无法被识别为单个命令：请尝试其他词语（开头的“photo”、“number”和“the next”已被占用）。";
+"“%@” can’t be opened as a session: choose a folder of photos, not your home folder, a whole disk or a hidden folder." = "“%@”无法作为会话打开：请选取一个照片文件夹，而不是你的个人文件夹、整个磁盘或隐藏文件夹。";
 "“%@” couldn't be saved" = "无法存储“%@”";
 "“%@” found at %@" = "在 %2$@ 找到“%1$@”";
 "“%@” goes to the macOS Trash and leaves this session, with its edits." = "“%@”将连同其编辑一起移到 macOS 废纸篓并离开此会话。";
@@ -3184,6 +3193,7 @@
 "“%@” is already your phrase for %@." = "“%1$@”已是你用于%2$@的短语。";
 "“%@” is already your phrase for %@; remove it first." = "“%1$@”已是你用于%2$@的短语；请先将其移除。";
 "“%@” is claimed by %@; neither is used" = "“%@”被%@占用；两者都不使用";
+"“%@” is in this folder, and Luxtable opens whole folders." = "“%@”位于此文件夹中，Luxtable 会打开整个文件夹。";
 "“%@” is reserved." = "“%@”已被保留。";
 "“%@” is still open: %lld changes couldn’t be saved (%@)" = "“%@”仍处于打开状态：%lld 项更改无法存储（%@）";
 "“%@” is still open: 1 change couldn’t be saved (%@)" = "“%@”仍处于打开状态：1 项更改无法存储（%@）";

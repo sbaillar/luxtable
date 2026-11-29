@@ -142,6 +142,7 @@ final class Arc7Counter: @unchecked Sendable {
         let store = RustSessionStore(recents: RecentFolders(defaults: UserDefaults(suiteName: testSuiteName())!),
                                      storeBase: tmp.appendingPathComponent("stores"))
         let info = try await store.add(folder: dir)
+        try await store.archiveThisFolder(info) // a folder opened in place is archived only when asked
         await store.waitForHashing(info.id)
         try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
         let box = Box(ArchiveSettingsSnapshot(enabled: true, target: target.path, intervalMinutes: 60))

@@ -34,6 +34,7 @@ dist/Luxtable.app/Contents/MacOS/Luxtable --demo   # synthetic photos; touches n
 - Without a "Luxtable Dev" signing identity the app is signed ad hoc. `scripts/make-signing-identity.sh` creates one so macOS keeps the app's permissions across rebuilds. Signing a distributable build (Developer ID, notarization) is opt-in and described in [docs/RELEASING.md](docs/RELEASING.md).
 - Tests that need real RAW files read them from the git-ignored `samples/` folder (or `$LT_SAMPLES_DIR`) and skip when it's absent. Synthetic tests cover the same logic, so every gate passes without samples.
 - Point dev and test runs at a scratch support folder with `LT_SUPPORT_ROOT=$(mktemp -d)`, so they never touch your real Luxtable data.
+- `LT_SUPPORT_ROOT`, `LT_LIBRARY_ROOT`, `LT_RAWLER_HELPER`, `--defaults-suite`, `--snapshot`, `--open`, `--import-card` and the `--bench…` modes are developer modes (`DeveloperModes.swift`). Debug builds and the tests have them. `scripts/build-app.sh` builds the app without them, and that app stops with a message when asked for one; `LT_DEV_TOOLS=1 scripts/build-app.sh` makes a build that has them, for `scripts/screenshots.sh` and the benchmark kit. Never release or hand out such a build: with them, another program could start Luxtable on a folder or a helper of its choosing and use the access you gave Luxtable.
 
 ## Gates
 

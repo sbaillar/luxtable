@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Metal
 import OSLog
@@ -187,20 +188,80 @@ extension AppModel {
     }
 }
 
+/// One part of a logged message: the text before a value, the value's format
+/// (`%{private,mask.hash}s`, `%ld`, `%{public}s`; empty: no value), and the value when the
+/// log still holds it readable.
+struct LogPiece: Equatable, Sendable {
+    enum Value: Equatable, Sendable {
+        /// Nothing readable: no value here, or the system already masked it.
+        case none
+        case number(String)
+        case text(String)
+    }
+
+    var text: String
+    var format: String
+    var value: Value
+
+    /// Whether the value may be read by whoever gets the report: one logged as public,
+    /// or a count (numbers are public unless marked private).
+    var isPublic: Bool {
+        if format.contains("public") { return true }
+        if case .number = value { return !format.contains("private") }
+        return false
+    }
+
+    /// A private value the log holds in plain text: the system masks them when it stores a
+    /// message, except with private-data logging on (a debugger, a logging profile).
+    var isReadablePrivate: Bool { !format.isEmpty && !isPublic && value != .none }
+}
+
 extension AppLog {
     /// This process's log lines for Luxtable's subsystem, oldest first, at most the last
-    /// `limit`: "21:41:07 import notice  import finished: 63 files". Private values come
-    /// back masked, as they were logged. Empty when the log can't be read.
+    /// `limit`: "21:41:07 import notice  import finished: 63 files". Private values are
+    /// masked: as the system logged them, and again here when it didn't (`line`). Empty
+    /// when the log can't be read.
     public static func recentLines(limit: Int = 800) -> [String] {
         guard let store = try? OSLogStore(scope: .currentProcessIdentifier),
               let entries = try? store.getEntries(matching: NSPredicate(format: "subsystem == %@", subsystem)) else { return [] }
         let time = DateFormatter()
         time.locale = Locale(identifier: "en_US_POSIX")
         time.dateFormat = "HH:mm:ss"
+        let salt = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })
         let lines = entries.compactMap { $0 as? OSLogEntryLog }.map {
-            "\(time.string(from: $0.date)) \($0.category) \(level($0.level))  \($0.composedMessage)"
+            "\(time.string(from: $0.date)) \($0.category) \(level($0.level))  "
+                + line($0.components.map(piece), composed: $0.composedMessage, salt: salt)
         }
         return Array(lines.suffix(limit))
+    }
+
+    static func piece(_ c: OSLogMessageComponent) -> LogPiece {
+        let value: LogPiece.Value = switch c.argumentCategory {
+        case .double, .int64, .uInt64: .number(c.argumentNumberValue?.stringValue ?? "")
+        case .string: .text(c.argumentStringValue ?? "")
+        case .data: .text(c.argumentDataValue?.base64EncodedString() ?? "")
+        default: .none
+        }
+        return LogPiece(text: c.formatSubstring, format: c.placeholder, value: value)
+    }
+
+    /// One message for the report. The system masks private values when it stores a
+    /// message (`composed` then holds only masks, and is used as it is). When it didn't,
+    /// the report masks them itself, whatever the log holds: every value not logged as
+    /// public becomes `<masked: 'xxxxxxxx'>`, the same for equal values (`salt`, new for
+    /// each report, keeps the mask from being matched against guesses).
+    static func line(_ pieces: [LogPiece], composed: String, salt: Data) -> String {
+        guard pieces.contains(where: \.isReadablePrivate) else { return composed }
+        return pieces.map { p in
+            guard !p.format.isEmpty else { return p.text }
+            switch p.value {
+            case .none: return p.text + "<private>"
+            case .number(let v) where p.isPublic, .text(let v) where p.isPublic: return p.text + v
+            case .number(let v), .text(let v):
+                let hash = SHA256.hash(data: salt + Data(v.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+                return p.text + "<masked: '\(hash)'>"
+            }
+        }.joined()
     }
 
     static func level(_ l: OSLogEntryLog.Level) -> String {

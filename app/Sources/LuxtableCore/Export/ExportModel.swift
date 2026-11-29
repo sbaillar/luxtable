@@ -215,7 +215,8 @@ public final class ExportModel {
     }
 
     public func addRecipe() {
-        let r = ExportRecipe(name: uniqueName(String(localized: "New Recipe")))
+        // Like the built-in ones: no location, no culling flags, until the user turns them on.
+        let r = ExportRecipe(name: uniqueName(String(localized: "New Recipe")), stripGPS: true, labelTags: false)
         recipes.append(r)
         selectedRecipeID = r.id
     }

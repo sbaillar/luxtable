@@ -1,3 +1,4 @@
+import CryptoKit
 import LuxtableFFI
 import Foundation
 import Observation
@@ -8,7 +9,10 @@ import Observation
 /// Luxtable doesn't contain it. The user downloads it (Settings ▸ RAW, or the viewer's
 /// banner): the pinned GitHub release asset, checked by SHA-256, installed as
 /// `<support>/Helpers/luxtable-rawler` in one rename. The Rust core then runs it for
-/// those files. `LT_RAWLER_HELPER` names another one (development, tests).
+/// those files. The support folder is one any program of the user's can write to, so the
+/// hash is checked again at every launch, and the core runs the helper only while its file
+/// is the one that was hashed (`activate`). `LT_RAWLER_HELPER` names another one in
+/// development builds and tests only (`DeveloperModes`).
 @MainActor @Observable
 public final class RawlerHelper {
     public enum State: Equatable, Sendable {
@@ -40,13 +44,16 @@ public final class RawlerHelper {
     @ObservationIgnored let root: URL
     @ObservationIgnored let release: Release
     @ObservationIgnored private let downloader: any ModelDownloader
-    /// Tells the core which helper to run (`nil`: none); returns its rawler version.
-    @ObservationIgnored private let use: @Sendable (String?) throws -> String?
+    /// Tells the core which helper to run, and the stamp of the file that was checked
+    /// (`nil`: none); returns its rawler version.
+    @ObservationIgnored private let use: @Sendable (String?, HelperStamp?) throws -> String?
     @ObservationIgnored private var running: Task<Void, Error>?
 
     public init(root: URL, release: Release = RawlerHelper.release,
                 downloader: any ModelDownloader = URLSessionModelDownloader(),
-                use: @escaping @Sendable (String?) throws -> String? = { try setRawlerHelper(path: $0) }) {
+                use: @escaping @Sendable (String?, HelperStamp?) throws -> String? = {
+                    try setRawlerHelper(path: $0, stamp: $1)
+                }) {
         self.root = root
         self.release = release
         self.downloader = downloader
@@ -64,18 +71,62 @@ public final class RawlerHelper {
     /// Whether a develop failure's reason is the core asking for the helper.
     public nonisolated static func isNeeded(_ reason: String) -> Bool { reason.contains("rawler helper") }
 
-    /// Use the installed helper, if there is one (at launch, and after an install). The
-    /// core asks it who it is first (one short process run).
+    /// Use the installed helper, if there is one (at launch, and after an install), once
+    /// its bytes are the pinned release's. The core asks it who it is first (one short
+    /// process run), and from then on runs it only while its file carries the stamp taken
+    /// here: a file put in its place later is never run.
     public func activate() {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             state = .notInstalled
             return
         }
         do {
-            state = .installed(try use(executable.path) ?? "")
+            let stamp = try Self.checked(executable, against: release)
+            state = .installed(try use(executable.path, stamp) ?? "")
+        } catch let e as NotThePinnedHelper {
+            _ = try? use(nil, nil)
+            state = .failed(Self.message(e))
         } catch {
             state = .failed(Self.message(error))
         }
+    }
+
+    /// The installed file isn't the release this build pins.
+    struct NotThePinnedHelper: Error, LocalizedError {
+        var errorDescription: String? {
+            String(localized: "The installed RAW helper isn’t the one this version of Luxtable uses. Download it again in Settings ▸ RAW.")
+        }
+    }
+
+    /// The stamp of `file` once its bytes are `release`'s: hashed and stamped through one
+    /// open file (never a link), so what the stamp names is what was hashed.
+    nonisolated static func checked(_ file: URL, against release: Release) throws -> HelperStamp {
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw NotThePinnedHelper() }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var before = stat()
+        guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG, Int64(before.st_size) == release.size else {
+            throw NotThePinnedHelper()
+        }
+        var hash = SHA256()
+        var left = release.size
+        while left > 0, let chunk = try handle.read(upToCount: Int(min(left, 1 << 20))), !chunk.isEmpty {
+            hash.update(data: chunk)
+            left -= Int64(chunk.count)
+        }
+        var after = stat()
+        guard left == 0, fstat(fd, &after) == 0, stamp(after) == stamp(before),
+              hash.finalize().map({ String(format: "%02x", $0) }).joined() == release.sha256 else {
+            throw NotThePinnedHelper()
+        }
+        return stamp(after)
+    }
+
+    /// What the core compares before each run (`lt_raw::HelperStamp`, the same arithmetic).
+    nonisolated static func stamp(_ s: stat) -> HelperStamp {
+        HelperStamp(device: UInt64(bitPattern: Int64(s.st_dev)), inode: UInt64(s.st_ino), size: UInt64(s.st_size),
+                    modifiedNs: Int64(s.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(s.st_mtimespec.tv_nsec),
+                    changedNs: Int64(s.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(s.st_ctimespec.tv_nsec))
     }
 
     /// Fetch, check, install and use the helper (one run at a time). After `cancel()`
@@ -107,7 +158,7 @@ public final class RawlerHelper {
     /// Stop using the helper and delete it (a program Luxtable downloaded, never a
     /// photo): files that need it go back to their embedded previews.
     public func remove() {
-        _ = try? use(nil)
+        _ = try? use(nil, nil)
         try? FileManager.default.removeItem(at: executable)
         state = .notInstalled
     }

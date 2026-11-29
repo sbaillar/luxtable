@@ -50,6 +50,11 @@ public final class RustDevelopTools: DevelopTools, @unchecked Sendable {
 
     public var diskCacheBytes: UInt64 { thumbnails?.totalBytes() ?? 0 }
 
+    public func forgetThumbnails(ofVariants variants: Set<Int64>) async {
+        guard let thumbnails else { return }
+        for v in variants { _ = try? thumbnails.invalidate(variant: UInt64(bitPattern: v)) }
+    }
+
     /// Run an FFI call with a cancel token wired to the Swift task.
     static func run<T>(_ body: (CancelToken) async throws -> T) async throws -> T {
         let token = try CancelToken()
@@ -132,3 +137,12 @@ public enum DevelopToolsError: Error, Equatable, LocalizedError {
         }
     }
 }
+
+/// Develop tools that keep developed thumbnails on disk and can drop those of given photos
+/// (a session removed from the list takes its thumbnails with it).
+public protocol DevelopedThumbnailForgetting: Sendable {
+    /// Drop every cached rendition of these variant ids.
+    func forgetThumbnails(ofVariants variants: Set<Int64>) async
+}
+
+extension RustDevelopTools: DevelopedThumbnailForgetting {}

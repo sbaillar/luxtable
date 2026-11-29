@@ -3,7 +3,8 @@
 # no real file names or paths. Each run uses a fresh scratch support folder and the
 # snapshot defaults suite, so it never reads or writes the user's Luxtable data.
 #
-#   scripts/screenshots.sh            all of them (build dist/Luxtable.app first)
+#   scripts/screenshots.sh            all of them (build dist/Luxtable.app first, with the
+#                                     developer modes: LT_DEV_TOOLS=1 LT_SKIP_MODELS=1 scripts/build-app.sh)
 #   scripts/screenshots.sh survey     one (by name)
 #
 # Look at every image before committing it.
@@ -11,7 +12,8 @@
 # Launch safety: the app only ever runs with a fresh LT_SUPPORT_ROOT AND a private
 # preferences suite inside it (`--defaults-suite`), and only a binary built from the
 # current sources that knows those switches: an older binary would ignore an unknown
-# flag and open the user's real library.
+# flag and open the user's real library. (A current build without the developer modes
+# refuses them and exits.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib/env-compat.sh
@@ -20,13 +22,13 @@ OUT="docs/screenshots"
 TIMEOUT=240 # seconds; the app's own snapshot watchdog gives up at 180
 
 die() { echo "error: $*" >&2; exit 1; }
-[[ -x "$APP" ]] || die "build first (LT_SKIP_MODELS=1 scripts/build-app.sh)"
+[[ -x "$APP" ]] || die "build first (LT_DEV_TOOLS=1 LT_SKIP_MODELS=1 scripts/build-app.sh)"
 stale="$(find app/Sources app/.rust/lib -newer "$APP" -type f -print -quit 2>/dev/null || true)"
-[[ -z "$stale" ]] || die "$APP is older than $stale: rebuild it (LT_SKIP_MODELS=1 scripts/build-app.sh)"
+[[ -z "$stale" ]] || die "$APP is older than $stale: rebuild it (LT_DEV_TOOLS=1 LT_SKIP_MODELS=1 scripts/build-app.sh)"
 # Strings of 15 bytes or fewer are inlined in Swift code, so check longer ones: the
 # private-suite switch and the snapshot run's own suite and scratch folder.
 for sentinel in --defaults-suite app.luxtable.Luxtable.snapshot luxtable-snapshot-support; do
-  grep -aq -- "$sentinel" "$APP" || die "$APP lacks \"$sentinel\": refusing to launch it"
+  grep -aq -- "$sentinel" "$APP" || die "$APP lacks \"$sentinel\": refusing to launch it (build with LT_DEV_TOOLS=1)"
 done
 
 shots=(

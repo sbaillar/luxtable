@@ -115,6 +115,26 @@ final class Exp6FakeExport: ExportService, @unchecked Sendable {
         #expect(ExportRecipe.defaults.filter(\.enabled).count == 1)
     }
 
+    /// Exports are what gets handed to other people: the recipes Luxtable starts with, and a
+    /// new one, leave out where a photo was taken and the culling flags. Saved recipes keep theirs.
+    @MainActor @Test func builtInRecipesLeaveOutLocationAndCullingFlags() throws {
+        #expect(ExportRecipe.defaults.count == 3)
+        #expect(ExportRecipe.defaults.allSatisfy { $0.stripGPS && !$0.labelTags && $0.includeMetadata })
+        #expect(ExportRecipe.defaults[0].summary.hasSuffix("no GPS"))
+        let d = testDefaults()
+        let m = ExportModel(items: [], defaultFolder: URL(fileURLWithPath: "/tmp"), service: Exp6FakeExport(),
+                            store: ExportRecipeStore(defaults: d))
+        m.addRecipe()
+        #expect(m.recipes.last?.stripGPS == true && m.recipes.last?.labelTags == false)
+        // A recipe saved by an earlier version (location kept, no labelTags key: tags on) is not changed.
+        let saved = ExportRecipe(name: "Full-size JPEG", format: .jpeg, quality: 92)
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode([saved])) as? [[String: Any]])
+        json[0]["labelTags"] = nil
+        d.set(try JSONSerialization.data(withJSONObject: json), forKey: ExportRecipeStore.key)
+        let loaded = ExportRecipeStore(defaults: d).load()
+        #expect(loaded.count == 1 && !loaded[0].stripGPS && loaded[0].labelTags)
+    }
+
     @MainActor @Test func savedRecipesRoundTripAndBadDataFallsBack() {
         let d = testDefaults()
         let store = ExportRecipeStore(defaults: d)

@@ -28,6 +28,10 @@ default = []
 # linked in (docs/RAWDEC.md). Only the rawler helper (crates/lt-rawler) and tests
 # turn it on; Luxtable itself runs that helper instead, when it is installed.
 rawler = ["dep:rawler"]
+# `LT_RAWLER_HELPER` names the helper to run when none was set. For tests, development
+# and the lt-remote CLI. Luxtable.app is built without it (scripts/ffi.sh): it runs the
+# helper it checked against its pinned hash, never one its environment names.
+helper-env = []
 
 [dev-dependencies]
 lt-testdata = { path = "../lt-testdata" }

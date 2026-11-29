@@ -17,12 +17,14 @@ The method and the settings are in [docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
 | `schema/bench-result-v1.schema.json` | the shareable result format (`result.json`) |
 
 The timing code is part of the app: `Luxtable --bench`, `--bench-drive`,
-`--bench-report` and `--bench-share` (app/Sources/LuxtableMac/Bench/).
+`--bench-report` and `--bench-share` (app/Sources/LuxtableMac/Bench/). They are
+developer modes: the app as released doesn't have them, so the kit runs a build made
+with `LT_DEV_TOOLS=1` (the same code otherwise).
 
 ## Quick start: Luxtable only
 
 ```sh
-LT_SKIP_MODELS=1 scripts/build-app.sh
+LT_DEV_TOOLS=1 LT_SKIP_MODELS=1 scripts/build-app.sh
 bench/stage.sh /path/to/raws /tmp/bench-raws 150    # APFS clones; the source is only read
 bench/run-luxtable.sh /tmp/bench-raws /tmp/bench-out --runs 3
 LT_SUPPORT_ROOT=$(mktemp -d) dist/Luxtable.app/Contents/MacOS/Luxtable --bench-report /tmp/bench-out/results

@@ -11,9 +11,11 @@ public struct LuxtableApp: App {
     public init() {
         // L9: a snapshot run that never reaches its capture (even when the window never
         // appears) exits naming the step, instead of hanging.
+        #if DEBUG || LT_DEV_TOOLS
         if CommandLine.arguments.contains("--snapshot") {
             SnapshotWatchdog.start(seconds: Double(WindowSnapshot.argument("--snapshot-timeout") ?? "") ?? 180)
         }
+        #endif
         // Private-defaults runs (snapshot/dev) turn window restoration off for their window,
         // so AppKit saved "no windows" and the next such run opened none (the main window
         // never appeared). They ignore saved window state instead. The registration domain
@@ -27,6 +29,7 @@ public struct LuxtableApp: App {
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
         let model = AppModel.live()
         model.confirmClose = SessionCloseAlert.ask // Close Session asks while jobs run
+        model.confirmOpen = OpenFolderAlert.ask // a dropped folder isn't a session until the user says so
         model.openSamples = SampleLauncher.live(mode: model.mode)
         UpscaleService.shared.confirmDownload = UpscaleService.askDownload // its terms, once
         _model = State(initialValue: model)
@@ -56,12 +59,15 @@ public struct LuxtableApp: App {
                         }
                     }
                     let args = CommandLine.arguments
+                    // `--snapshot <png>` and `--open <folder>`: development builds only (`DeveloperModes`).
+                    #if DEBUG || LT_DEV_TOOLS
                     if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
                         model.snapshotMode = true
                         model.settings.onboardingComplete = true
                         model.sheet = nil
                         Task { await WindowSnapshot.run(model: model, path: args[i + 1]) }
                     }
+                    #endif
                     if SampleLauncher.isSampleWindow(arguments: args, mode: model.mode) {
                         // The sample photos have nothing to set up (scratch preferences).
                         model.settings.onboardingComplete = true
@@ -71,9 +77,11 @@ public struct LuxtableApp: App {
                     await model.openPendingFolder() // a folder dropped on the Dock icon launched the app
                     SampleLauncher.startTour(model, arguments: args)
                     if !AppModel.usesPrivateDefaults { updater.startAutomaticChecks() } // never in dev/snapshot runs
+                    #if DEBUG || LT_DEV_TOOLS
                     if let i = args.firstIndex(of: "--open"), i + 1 < args.count {
                         await model.openFolder(URL(fileURLWithPath: args[i + 1]))
                     }
+                    #endif
                 }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -193,6 +201,19 @@ extension SessionCloseAlert {
         alert.alertStyle = .warning
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: SessionCloseAlert.confirm)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
+extension OpenFolderAlert {
+    /// The app's question: Cancel (⏎) or Open as Session.
+    @MainActor
+    static func ask(_ spec: OpenFolderAlert) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = spec.title
+        alert.informativeText = spec.message
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.addButton(withTitle: OpenFolderAlert.confirm)
         return alert.runModal() == .alertSecondButtonReturn
     }
 }

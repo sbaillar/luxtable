@@ -96,6 +96,11 @@ public final class ImportModel {
     public private(set) var freeBytes: Int64?
     /// Camera metadata of the files in the rename preview (their real EXIF).
     public private(set) var previewMeta: [URL: ImportFileMeta] = [:]
+    /// The sheet opened by itself for a card that was just inserted. Its files are listed
+    /// (names, sizes and dates come from the directory), but nothing reads into them (no
+    /// thumbnails, no camera data) until the user is at the sheet: `showPreviews()`. A card
+    /// can be anyone's, and inserting it is not a reason to parse its files.
+    public private(set) var holdsPreviews: Bool
 
     // MARK: Progress
     public private(set) var phase: Phase = .idle {
@@ -144,7 +149,9 @@ public final class ImportModel {
                 folderOpener: (any FolderOpening)? = nil,
                 timeZone: TimeZone = .current, now: @escaping @Sendable () -> Date = { Date() },
                 registry: ImportRegistry = .shared, shownSession: @escaping @MainActor () -> SessionInfo? = { nil },
+                holdsPreviews: Bool = false,
                 onImported: @escaping @MainActor (SessionInfo) async -> Void) {
+        self.holdsPreviews = holdsPreviews
         self.inspector = inspector
         self.copyEnabled = copyEnabled
         self.folderOpener = folderOpener
@@ -180,7 +187,8 @@ public final class ImportModel {
                   ejector: ejector, inspector: inspector,
                   copyEnabled: model.mode == .demo || importer is any ImportVerifying,
                   folderOpener: (model as AnyObject) as? any FolderOpening,
-                  shownSession: { [weak model] in model?.currentSession }) { [weak model] session in
+                  shownSession: { [weak model] in model?.currentSession },
+                  holdsPreviews: volume != nil && model.cardShownUnasked == volume) { [weak model] session in
             guard let model else { return }
             model.importResumeTarget = nil
             await model.importFinished(session) // opens it, unless the user closed their session meanwhile
@@ -313,16 +321,19 @@ public final class ImportModel {
     public func toggle(_ c: ImportCandidate) {
         guard !isLocked(c), !isBusy else { return }
         if excluded.contains(c.url) { excluded.remove(c.url) } else { excluded.insert(c.url) }
+        holdsPreviews = false // a click in the sheet: the user is at it
         refreshAux()
     }
 
     public func selectAll() {
         excluded = []
+        holdsPreviews = false
         refreshAux()
     }
 
     public func selectNone() {
         excluded = Set(candidates.map(\.url))
+        holdsPreviews = false
         refreshAux()
     }
 
@@ -384,11 +395,19 @@ public final class ImportModel {
                                        camera: meta?.camera ?? "", text: sessionText)) ?? String(localized: "Invalid template")
     }
 
+    /// The user is at the sheet (the pointer over it, a click in it, Show Previews): the
+    /// card's thumbnails and camera data load from here on.
+    public func showPreviews() {
+        guard holdsPreviews else { return }
+        holdsPreviews = false
+        refreshAux()
+    }
+
     /// Reload the rename preview's metadata and the free space (off the main actor).
     public func refreshAux() {
         auxTask?.cancel()
         let want = Array(selected.prefix(3).map(\.url)).filter { previewMeta[$0] == nil }
-        let reader = importer as? any ImportFileMetaReading
+        let reader = holdsPreviews ? nil : importer as? any ImportFileMetaReading
         let space = importer as? any ImportSpaceChecking
         let dest = makePlan().destination
         auxTask = Task { [weak self] in

@@ -310,6 +310,9 @@ public final class AppModel {
     public internal(set) var photoHistories: [PhotoID: PhotoHistory] = [:]
     /// The row the viewer previews (hovered in the History panel).
     public internal(set) var historyPreview: HistoryNode?
+    /// The open session is a folder opened in place that isn't archived yet: the archive
+    /// popover offers Archive This Folder.
+    public internal(set) var canArchiveThisFolder = false
     /// Never "up to date" before the archive service has said so.
     public private(set) var archiveStatus = ArchiveStatus(state: .unavailable(String(localized: "Checking the archive…")),
                                                           target: AppSettings.defaultArchiveTarget, lastSuccess: nil)
@@ -331,6 +334,9 @@ public final class AppModel {
     /// Asks before Close Session while imports, an export or an archive run are going
     /// (the app's alert; tests answer it). `true`: close. Unset: close without asking.
     @ObservationIgnored public var confirmClose: (@MainActor (SessionCloseAlert) async -> Bool)?
+    /// Asks before a folder nobody picked in an open panel becomes a session (a drop,
+    /// the Finder); nil: it opens without asking (tests).
+    @ObservationIgnored public var confirmOpen: (@MainActor (OpenFolderAlert) async -> Bool)?
     /// Opens Luxtable's sample photos in a separate demo window (the app's launcher; set in
     /// live mode). Unset: the first-run screen doesn't offer them.
     @ObservationIgnored public var openSamples: (@MainActor () -> Void)?
@@ -529,17 +535,25 @@ public final class AppModel {
     /// A folder the Finder asked Luxtable to open before `start()` finished (the launch
     /// itself was "open this folder"): opened by `openPendingFolder()` instead of the last session.
     public private(set) var pendingFolder: URL?
+    /// The card whose import sheet opened by itself when it was inserted (`CardCoordinator`):
+    /// that sheet shows no thumbnails until the user is at it (`ImportModel.holdsPreviews`).
+    @ObservationIgnored public internal(set) var cardShownUnasked: URL?
+    /// The file the Finder gave when `pendingFolder` is its folder.
+    @ObservationIgnored private var pendingFile: URL?
     @ObservationIgnored private var hasStarted = false
 
     /// A folder from the Finder: dropped on the Dock icon, Open With ▸ Luxtable, or
-    /// `open -a Luxtable <folder>`. A file means its folder.
+    /// `open -a Luxtable <folder>`. A file means its folder (asked on disk: the URL's
+    /// trailing slash is whatever the sender wrote).
     public func openFromFinder(_ url: URL) {
         guard url.isFileURL else { return }
-        let folder = url.hasDirectoryPath ? url : url.deletingLastPathComponent()
+        let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? url.hasDirectoryPath
+        let folder = isFolder ? url : url.deletingLastPathComponent()
         if hasStarted {
-            Task { await openFolder(folder) }
+            Task { await openUnpicked(folder, file: isFolder ? nil : url) }
         } else {
             pendingFolder = folder
+            pendingFile = isFolder ? nil : url
         }
     }
 
@@ -547,8 +561,27 @@ public final class AppModel {
     public func openPendingFolder() async {
         hasStarted = true
         guard let folder = pendingFolder else { return }
+        let file = pendingFile
         pendingFolder = nil
+        pendingFile = nil
+        await openUnpicked(folder, file: file)
+    }
+
+    /// Open a folder the user did not pick in an open panel: one dropped on the window or
+    /// handed over by the Finder (`file`: the file that was given, when it was one). A
+    /// folder that isn't a session yet is opened only once the user said so: opening
+    /// writes `.lt/` into it and lists everything in it.
+    public func openUnpicked(_ folder: URL, file: URL? = nil) async {
+        if let confirmOpen, sessions is any FolderSessionOpening, await folderOpenCheck(folder) == .new {
+            guard await confirmOpen(OpenFolderAlert(folder: folder, file: file)) else { return }
+        }
         await openFolder(folder)
+    }
+
+    /// `FolderOpenCheck.of` for `folder` against the sessions in the list (off the main actor).
+    func folderOpenCheck(_ folder: URL) async -> FolderOpenCheck {
+        let known = sessionList.map(\.url)
+        return await Task.detached { FolderOpenCheck.of(folder, known: known) }.value
     }
 
     /// Open a folder of RAW files as a session in place (live mode). Shows progress
@@ -556,6 +589,11 @@ public final class AppModel {
     public func openFolder(_ url: URL) async {
         guard let store = sessions as? any FolderSessionOpening else {
             show(Toast(String(localized: "Opening folders works in live mode (run without --demo)"), symbol: "folder"))
+            return
+        }
+        // Never a session: the home folder itself, a whole disk, a hidden folder.
+        if case .refused = await folderOpenCheck(url) {
+            show(Toast(FolderOpenCheck.refusal(url), symbol: "folder.badge.questionmark", isError: true))
             return
         }
         openTask?.cancel()
@@ -1080,6 +1118,7 @@ public final class AppModel {
     /// Called by the window when any sheet closes (the card coordinator presents a queued card).
     public func sheetDidClose() {
         cleanUpStaging()
+        cardShownUnasked = nil
         cardCoordinator?.sheetDidClose()
     }
 
@@ -1097,9 +1136,25 @@ public final class AppModel {
     func archiveSessionChanged(from previous: SessionInfo?, to session: SessionInfo) {
         guard previous?.id != session.id else { return }
         let archive = archive
+        canArchiveThisFolder = false
         Task {
             if let previous { await archive.sessionClosed(previous) }
             await archive.sessionOpened(session)
+            let asks = await (sessions as? any InPlaceArchiving)?.archivesInPlace(session) == false
+            if currentSession?.id == session.id { canArchiveThisFolder = asks }
+        }
+    }
+
+    /// Archive This Folder (the archive popover): the open folder, opened in place, is
+    /// archived like a session from now on. Opening a folder never does that by itself.
+    public func archiveThisFolder() async {
+        guard canArchiveThisFolder, let session = currentSession, let store = sessions as? any InPlaceArchiving else { return }
+        do {
+            try await store.archiveThisFolder(session)
+            canArchiveThisFolder = false
+            await archive.sessionOpened(session) // registered again: now it is scheduled
+        } catch {
+            show(error)
         }
     }
 

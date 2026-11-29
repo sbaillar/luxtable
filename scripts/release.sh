@@ -19,6 +19,8 @@
 # publishing fails after the push, running it again publishes that release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A release never has the developer modes (scripts/build-app.sh).
+unset LT_DEV_TOOLS
 
 part="patch"
 notes=""

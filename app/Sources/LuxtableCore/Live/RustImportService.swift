@@ -68,14 +68,23 @@ public actor RustImportService: ImportService, ImportVerifying, ImportResuming, 
         return pictures.appendingPathComponent("Luxtable", isDirectory: true)
     }
 
-    /// `$LT_LIBRARY_ROOT`, else a scratch library for `--snapshot` runs, else
-    /// `sessionsFolder` (H4: the folder chosen in onboarding).
+    /// `sessionsFolder` (H4: the folder chosen in onboarding). In a development build
+    /// (`DeveloperModes`) `$LT_LIBRARY_ROOT` comes first, then a scratch library for
+    /// `--snapshot` runs.
     public static func libraryRoot(sessionsFolder: URL?) -> URL {
-        if let env = LaunchEnvironment.value("LT_LIBRARY_ROOT"), !env.isEmpty {
-            return URL(fileURLWithPath: env, isDirectory: true)
-        }
-        if CommandLine.arguments.contains("--snapshot") {
-            return AppPaths.support.appendingPathComponent("Library", isDirectory: true)
+        libraryRoot(sessionsFolder: sessionsFolder, environment: ProcessInfo.processInfo.environment,
+                    arguments: CommandLine.arguments)
+    }
+
+    static func libraryRoot(sessionsFolder: URL?, environment: [String: String], arguments: [String],
+                            developer: Bool = DeveloperModes.isAvailable) -> URL {
+        if developer {
+            if let env = LaunchEnvironment.value("LT_LIBRARY_ROOT", in: environment), !env.isEmpty {
+                return URL(fileURLWithPath: env, isDirectory: true)
+            }
+            if arguments.contains("--snapshot") {
+                return AppPaths.support.appendingPathComponent("Library", isDirectory: true)
+            }
         }
         return sessionsFolder ?? picturesLibrary
     }

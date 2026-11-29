@@ -155,9 +155,10 @@ extension AppModel {
     nonisolated public static let snapshotSuite = "app.luxtable.Luxtable.snapshot"
 
     /// The preferences every part of the app reads and writes (settings, recents,
-    /// offered cards, tool layout, export recipes). The user's domain normally; a
-    /// separate suite for `--defaults-suite <name>`, for dev runs with
-    /// `LT_SUPPORT_ROOT` (`<root>/preferences.plist`), and for `--snapshot` runs.
+    /// offered cards, tool layout, export recipes). The user's domain normally; the
+    /// sample window's own (`<its support folder>/preferences.plist`); and in a
+    /// development build (`DeveloperModes`) a separate suite for `--defaults-suite <name>`,
+    /// for runs with `LT_SUPPORT_ROOT` (`<root>/preferences.plist`), and for `--snapshot` runs.
     public static let appDefaults: UserDefaults =
         defaults(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
 
@@ -166,23 +167,29 @@ extension AppModel {
         defaultsSuiteName(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment) != nil
     }
 
-    nonisolated static func defaultsSuiteName(arguments: [String], environment: [String: String]) -> String? {
-        if let i = arguments.firstIndex(of: "--defaults-suite"), i + 1 < arguments.count, !arguments[i + 1].isEmpty {
-            return arguments[i + 1]
+    nonisolated static func defaultsSuiteName(arguments: [String], environment: [String: String],
+                                              developer: Bool = DeveloperModes.isAvailable) -> String? {
+        if developer {
+            if let i = arguments.firstIndex(of: "--defaults-suite"), i + 1 < arguments.count, !arguments[i + 1].isEmpty {
+                return arguments[i + 1]
+            }
+            if let root = LaunchEnvironment.value("LT_SUPPORT_ROOT", in: environment), !root.isEmpty {
+                // A path suite: the plist lives in the support root, not in ~/Library/Preferences.
+                return URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("preferences").path
+            }
+            if arguments.contains("--snapshot") { return snapshotSuite }
         }
-        if let root = LaunchEnvironment.value("LT_SUPPORT_ROOT", in: environment), !root.isEmpty {
-            // A path suite: the plist lives in the support root, not in ~/Library/Preferences.
-            return URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("preferences").path
-        }
-        return arguments.contains("--snapshot") ? snapshotSuite : nil
+        // The sample window never reads or writes the user's preferences.
+        return AppPaths.isSampleWindow(arguments) ? AppPaths.sampleSupport.appendingPathComponent("preferences").path : nil
     }
 
-    static func defaults(arguments: [String], environment: [String: String] = [:]) -> UserDefaults {
-        let name = defaultsSuiteName(arguments: arguments, environment: environment)
+    static func defaults(arguments: [String], environment: [String: String] = [:],
+                         developer: Bool = DeveloperModes.isAvailable) -> UserDefaults {
+        let name = defaultsSuiteName(arguments: arguments, environment: environment, developer: developer)
         // Every `--snapshot` run starts from empty preferences, so one run's
         // archive target never leaks into the next.
         // Only a private suite is emptied: `--defaults-suite com.apple.finder --snapshot` must not wipe that domain.
-        if arguments.contains("--snapshot"), let name, name == snapshotSuite || name.hasPrefix("/") {
+        if developer, arguments.contains("--snapshot"), let name, name == snapshotSuite || name.hasPrefix("/") {
             resetSnapshotDefaults(name)
         }
         return name.flatMap(UserDefaults.init(suiteName:)) ?? .standard

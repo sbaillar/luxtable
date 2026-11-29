@@ -61,6 +61,10 @@ struct ArchivePopover: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+            if model.canArchiveThisFolder {
+                Button("Archive This Folder") { Task { await model.archiveThisFolder() } }
+                    .help("A folder you open is archived only when you choose this. Everything in the folder is then copied to the archive, like a session.")
+            }
             if let detail = status.detail, !detail.history.isEmpty || !detail.runs.isEmpty {
                 Divider()
                 ArchiveHistoryView(history: detail.history)

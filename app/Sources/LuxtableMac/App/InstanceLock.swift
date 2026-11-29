@@ -52,8 +52,15 @@ public final class InstanceLock: @unchecked Sendable {
             return .failed("can't create \(support.path): \(error.localizedDescription)")
         }
         let url = support.appendingPathComponent(fileName)
-        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+        // Never through a link: taking the lock truncates the file, and a link planted
+        // here would have the app empty whatever it points at.
+        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o644)
         guard fd >= 0 else { return .failed("can't open \(url.path): \(String(cString: strerror(errno)))") }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else {
+            close(fd)
+            return .failed("\(url.path) isn't a regular file")
+        }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             let busy = errno == EWOULDBLOCK
             let why = String(cString: strerror(errno))

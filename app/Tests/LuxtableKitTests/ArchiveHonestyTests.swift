@@ -225,6 +225,7 @@ private func overview(_ sessions: [SessionArchiveStatus]) -> ArchiveOverview {
         let store = RustSessionStore(recents: RecentFolders(defaults: UserDefaults(suiteName: testSuiteName())!),
                                      storeBase: tmp.appendingPathComponent("stores"))
         let info = try await store.add(folder: dir)
+        try await store.archiveThisFolder(info) // a folder opened in place is archived only when asked
         let settings = ArchiveSettingsSnapshot(enabled: true, target: target.path, intervalMinutes: 60)
         func launch() -> RustArchiveService {
             RustArchiveService(initial: settings, settings: { settings }, handles: { await store.archiveHandle(for: $0) },
