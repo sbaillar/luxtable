@@ -180,3 +180,37 @@ fn writes_a_copy_with_modes() {
     assert_eq!(q.names().collect::<Vec<_>>(), ["new.txt", "plugin.toml"]);
     assert!(ignored(".git") && !ignored("a"));
 }
+
+/// A file's claimed length is checked before a buffer is made for it: a sparse file of
+/// any size is a refusal that names it, not an allocation.
+#[test]
+fn an_oversized_file_is_refused_before_it_is_read() {
+    let d = folder();
+    let big = fs::File::create(d.path().join("big.bin")).unwrap();
+    big.set_len(MAX_PACKAGE_BYTES + 1).unwrap();
+    let e = Package::read_dir(d.path()).unwrap_err().to_string();
+    assert!(e.contains("`big.bin` is larger than 64 MB"), "{e}");
+    // Far beyond what could ever be allocated (where the file system allows the length).
+    if big.set_len(1 << 50).is_ok() {
+        let e = Package::read_dir(d.path()).unwrap_err().to_string();
+        assert!(e.contains("`big.bin` is larger than 64 MB"), "{e}");
+    }
+    big.set_len(MAX_PACKAGE_BYTES).unwrap();
+    let e = Package::read_dir(d.path()).unwrap_err().to_string();
+    assert!(e.contains("at most 512 files and 64 MB"), "{e}");
+}
+
+#[test]
+fn executable_marks_can_be_cleared() {
+    let d = folder();
+    fs::set_permissions(
+        d.path().join("sub/a.json"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let mut p = Package::read_dir(d.path()).unwrap();
+    assert_eq!(p.executables().collect::<Vec<_>>(), ["sub/a.json"]);
+    p.clear_executable();
+    assert_eq!(p.executables().count(), 0);
+    assert!(!p.hashes()["sub/a.json"].ends_with("+x"));
+}

@@ -58,7 +58,7 @@ struct PluginsSettingsView: View {
         .padding()
         .sheet(isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
             if let p = pending {
-                InstallSheet(preview: p) {
+                InstallSheet(preview: p, installed: store.plugins) {
                     Task { await store.install(p) }
                     pending = nil
                 } cancel: {
@@ -148,7 +148,7 @@ private struct PluginRow: View {
                 if record.dev, let path = store.devFolders.first(where: { record.path.hasPrefix($0) }) {
                     Button("Unlink") { Task { await store.removeDevFolder(path) } }.help("Stop loading this development folder")
                 } else if !record.builtIn {
-                    Button("Remove") { Task { await store.remove(record.id) } }.help("Move it to the Trash")
+                    Button("Remove") { Task { await store.remove(record) } }.help("Move it to the Trash")
                 }
             }
             if !record.summary.isEmpty { Text("“\(record.summary)”").font(DS.Font.caption) }
@@ -192,6 +192,8 @@ private struct PluginRow: View {
 /// The confirmation before an install: who made it, what it adds and asks for.
 private struct InstallSheet: View {
     let preview: PluginInstallPreview
+    /// The plug-ins listed now (to name the one an install replaces).
+    let installed: [PluginRecord]
     let install: () -> Void
     let cancel: () -> Void
 
@@ -199,13 +201,15 @@ private struct InstallSheet: View {
         VStack(alignment: .leading, spacing: DS.Space.s) {
             Text("Install a plug-in").font(.headline)
             Text("“\(preview.name)” version \(preview.version)").font(DS.Font.label.weight(.semibold))
+            // Its identity: a package with an installed plug-in's id replaces that plug-in.
+            Text(verbatim: preview.id).font(DS.Font.caption).foregroundStyle(DS.textSecondary).textSelection(.enabled)
             Text(PluginInstallText.signer(preview)).font(DS.Font.label)
             if !preview.summary.isEmpty { Text("It says: “\(preview.summary)”").font(DS.Font.caption) }
             Text(PluginInstallText.adds(preview)).font(DS.Font.caption)
             ForEach(preview.permissions, id: \.permission) { p in
                 Label(p.label, systemImage: p.sensitive ? "exclamationmark.shield" : "info.circle").font(DS.Font.caption)
             }
-            if let note = PluginInstallText.replaces(preview) {
+            if let note = PluginInstallText.replaces(preview, installed: installed) {
                 Text(note).font(DS.Font.caption).foregroundStyle(preview.downgrade ? DS.warningText : DS.textSecondary)
             }
             Text("Nothing is granted until you approve it in Settings ▸ Plug-ins.")

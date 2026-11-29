@@ -27,7 +27,8 @@ fn err(e: lt_plugin::PluginError) -> DsError {
             message: e.to_string(),
         },
         lt_plugin::PluginError::Cancelled => DsError::Cancelled,
-        e => DsError::invalid(e.to_string()),
+        // It may quote the package (a manifest value, a file name): one capped line.
+        e => DsError::invalid(lt_plugin::text::message(&e.to_string())),
     }
 }
 
@@ -415,7 +416,14 @@ impl PluginHost {
                         .map(|m| permissions(m, &granted, built_in))
                         .unwrap_or_default(),
                     contributions: m.map(contributions).unwrap_or_default(),
-                    warnings: m.map(|m| m.warnings.clone()).unwrap_or_default(),
+                    warnings: m
+                        .map(|m| {
+                            m.warnings
+                                .iter()
+                                .map(|w| lt_plugin::text::message(w))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     has_code: m.is_some_and(lt_plugin::Manifest::has_code),
                 }
             })
@@ -506,7 +514,8 @@ impl PluginHost {
         self.lock().discard(&token);
     }
 
-    /// After the app moved a plug-in to the Trash: forget its grants and pins.
+    /// After the app moved a plug-in folder to the Trash: forget the id's grants and pins,
+    /// unless the copy they were given to is still there.
     pub fn forget(&self, id: String) -> Result<(), DsError> {
         self.with(|h| h.forget(&id))
     }
@@ -565,9 +574,13 @@ impl PluginHost {
         self.with(|h| h.untrust_signer(&key))
     }
 
-    /// The installed plug-in's folder, for the app to move to the Trash (then `forget`).
-    pub fn user_folder(&self, id: String) -> Result<String, DsError> {
-        self.with(|h| h.user_folder(&id).map(|p| p.display().to_string()))
+    /// The plug-in folder `path` (a record's `path`), checked, for the app to move to the
+    /// Trash (then `forget`): that folder, not another copy of its id.
+    pub fn user_folder(&self, path: String) -> Result<String, DsError> {
+        self.with(|h| {
+            h.user_folder(Path::new(&path))
+                .map(|p| p.display().to_string())
+        })
     }
 
     /// Look at the folders again (after a removal, or a change on disk).

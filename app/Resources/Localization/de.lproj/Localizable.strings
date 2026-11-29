@@ -2182,7 +2182,7 @@
 "Rename…" = "Umbenennen…";
 "Replace presets that are already there" = "Bereits vorhandene Vorgaben ersetzen";
 "Replaced by another copy" = "Durch eine andere Kopie ersetzt";
-"Replaces version %@." = "Ersetzt Version %@.";
+"Replaces “%@” version %@." = "Ersetzt „%1$@“ Version %2$@.";
 "Replay" = "Erneut abspielen";
 "Replay the Best Shot tour" = "Rundgang durch das beste Bild erneut abspielen";
 "Report a Problem…" = "Problem melden…";
@@ -2823,7 +2823,6 @@
 "Verifying %@" = "%@ wird verifiziert";
 "Verifying files in the background… %lld%% (%@ of %@)" = "Dateien werden im Hintergrund verifiziert… %lld%% (%@ von %@)";
 "Version" = "Version";
-"Version %@ is installed: this is older and replaces it." = "Version %@ ist installiert: Diese ist älter und ersetzt sie.";
 "Vertical" = "Vertikal";
 "Vibrance" = "Dynamik";
 "Video" = "Video";
@@ -3201,6 +3200,7 @@
 "“%@” uploads to Google Photos, which is turned off: turn it on in Settings ▸ Plug-ins, or turn the upload off." = "„%@“ lädt zu Google Photos hoch, das deaktiviert ist: Aktiviere es unter Einstellungen ▸ Plug-ins oder deaktiviere den Upload.";
 "“%@” uploads to Google Photos: choose JPEG or HEIC." = "„%@“ lädt zu Google Photos hoch: Wähle JPEG oder HEIC.";
 "“%@” version %@" = "„%1$@“ Version %2$@";
+"“%@” version %@ is installed: this is older and replaces it." = "„%1$@“ Version %2$@ ist installiert: Diese ist älter und ersetzt sie.";
 "“%@” was renamed to “%@” — following it" = "„%@“ wurde in „%@“ umbenannt — wird übernommen";
 "“%@” was written by Aperture 1 or 2, which Luxtable can't read. Open it once in Aperture 3 " = "„%@“ wurde mit Aperture 1 oder 2 erstellt, das Luxtable nicht lesen kann. Öffne sie einmal in Aperture 3, ";
 "“%@”: its phrases are in %@; voice commands are English only" = "„%@“: Die Phrasen sind auf %@; Sprachbefehle gibt es nur auf Englisch";

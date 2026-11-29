@@ -94,6 +94,17 @@ impl RawParam {
                 if self.choices.is_empty() || self.choices.iter().any(String::is_empty) {
                     return Err(format!("{at}: a choice needs non-empty `choices`"));
                 }
+                // Shown in a picker: plain one-line text, like a label.
+                if self
+                    .choices
+                    .iter()
+                    .any(|c| *c != crate::text::clean(c, crate::text::LABEL_MAX))
+                {
+                    return Err(format!(
+                        "{at}: each of `choices` is one line of at most {} characters",
+                        crate::text::LABEL_MAX
+                    ));
+                }
                 ParamType::Choice(self.choices)
             }
             "text" => ParamType::Text {
@@ -278,6 +289,15 @@ mod tests {
                 .validate()
                 .is_err()
         );
+        // A choice is shown as it is written: nothing hidden, one line, a label's length.
+        for bad in ["a\\nb", "a\\u202Eb", &"x".repeat(41)] {
+            let e = raw(&format!(
+                "key = \"pos\"\ntype = \"choice\"\nchoices = [\"{bad}\"]\ndefault = \"{bad}\""
+            ))
+            .validate()
+            .unwrap_err();
+            assert!(e.contains("one line of at most 40 characters"), "{e}");
+        }
         let b = raw("key = \"on\"\ntype = \"bool\"\ndefault = true")
             .validate()
             .unwrap();

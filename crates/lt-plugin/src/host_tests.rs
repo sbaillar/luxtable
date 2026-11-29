@@ -58,6 +58,16 @@ impl Env {
     }
 }
 
+/// The folder of the copy of `id` from `origin`.
+fn copy_of(h: &Host, id: &str, origin: Origin) -> PathBuf {
+    h.plugins()
+        .iter()
+        .find(|p| p.origin == origin && p.id() == Some(id))
+        .unwrap()
+        .dir
+        .clone()
+}
+
 fn header(id: &str, version: &str, extra: &str) -> String {
     format!(
         "manifest = 1\nid = \"{id}\"\nname = \"N {id}\"\nversion = \"{version}\"\napi = 1\n{extra}\n"
@@ -153,7 +163,7 @@ fn builtins_are_active_and_can_be_disabled() {
         "persisted"
     );
     assert!(
-        h.user_folder("luxtable.looks")
+        h.user_folder(&copy_of(&h, "luxtable.looks", Origin::BuiltIn))
             .unwrap_err()
             .to_string()
             .contains("disabled, not removed")
@@ -229,7 +239,7 @@ fn installs_go_through_staging_and_leave_the_source() {
         }
     );
     assert_eq!(status(&h, "com.example.looks"), &Status::Active);
-    let installed = Package::read_dir(&h.user_folder("com.example.looks").unwrap()).unwrap();
+    let installed = Package::read_dir(&copy_of(&h, "com.example.looks", Origin::User)).unwrap();
     assert_eq!(installed.hashes(), before.hashes());
     assert!(
         h.install_staged(&p.token, InstallOptions::default())
@@ -460,7 +470,7 @@ fn the_signer_is_pinned_per_id() {
     assert_eq!(status(&h, "com.example.s"), &Status::Active);
 
     // Removal forgets grants and the pin: a re-install starts from scratch.
-    fs::remove_dir_all(h.user_folder("com.example.s").unwrap()).unwrap();
+    fs::remove_dir_all(copy_of(&h, "com.example.s", Origin::User)).unwrap();
     h.forget("com.example.s").unwrap();
     assert!(h.granted("com.example.s").is_empty());
     sign_folder(&evil_again(&e), &mallory);
@@ -766,8 +776,14 @@ fn development_folders_reload_without_approval() {
     .unwrap();
     assert_eq!(h.active("com.example.dev").unwrap().origin, Origin::Dev);
     assert!(
-        h.user_folder("com.example.dev").is_ok(),
+        h.user_folder(&copy_of(&h, "com.example.dev", Origin::User))
+            .is_ok(),
         "the installed copy can still be removed"
+    );
+    assert!(
+        h.user_folder(&copy_of(&h, "com.example.dev", Origin::Dev))
+            .is_err(),
+        "a development folder is unlinked, never trashed"
     );
     // Unsigned code off: a dev folder stops.
     h.set_allow_unsigned_code(false).unwrap();
@@ -782,7 +798,7 @@ fn development_folders_reload_without_approval() {
             .contains("no plugin.toml")
     );
     assert!(
-        h.add_dev_folder(&h.user_folder("com.example.dev").unwrap())
+        h.add_dev_folder(&copy_of(&h, "com.example.dev", Origin::User))
             .unwrap_err()
             .to_string()
             .contains("Luxtable's own")
@@ -819,9 +835,7 @@ fn data_and_post_processors_come_from_active_plugins() {
         "{errors:?}"
     );
     fs::write(
-        h.user_folder("com.example.broken")
-            .unwrap()
-            .join("looks.json"),
+        copy_of(&h, "com.example.broken", Origin::User).join("looks.json"),
         "[{",
     )
     .unwrap();
@@ -1014,7 +1028,7 @@ fn a_module_swapped_on_disk_never_runs() {
         InstallOptions::default(),
     )
     .unwrap();
-    let dir = h.user_folder("com.example.x").unwrap();
+    let dir = copy_of(&h, "com.example.x", Origin::User);
     let swapped = "(module (memory (export \"memory\") 1) (func (export \"lt_api\") (result i32) (i32.const 1)) \
         (func (export \"lt_alloc\") (param i32) (result i32) (i32.const 1024)) \
         (func (export \"lt_post_process\") (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32) (i32.const 9)))";
@@ -1050,7 +1064,7 @@ fn finder_metadata_in_an_installed_plugin_changes_nothing() {
         InstallOptions::default(),
     )
     .unwrap();
-    let dir = h.user_folder("com.example.a").unwrap();
+    let dir = copy_of(&h, "com.example.a", Origin::User);
     fs::write(dir.join(".DS_Store"), b"\0\0\0\x01Bud1").unwrap();
     fs::write(dir.join("._looks.json"), b"junk").unwrap();
     h.reload();
@@ -1068,7 +1082,7 @@ fn a_crashed_install_restores_the_previous_version() {
         InstallOptions::default(),
     )
     .unwrap();
-    let dest = h.user_folder("com.example.a").unwrap();
+    let dest = copy_of(&h, "com.example.a", Origin::User);
     let aside = e.user.join(".replaced/com.example.a@0123abcd");
     fs::create_dir_all(aside.parent().unwrap()).unwrap();
     fs::rename(&dest, &aside).unwrap(); // the crash point
@@ -1081,15 +1095,17 @@ fn a_crashed_install_restores_the_previous_version() {
 fn victim(e: &Env) -> Host {
     let mut h = e.host();
     let key = keygen("Victim Corp").unwrap();
+    // Pinned meanwhile without another install sheet (which would drop the staged copy):
+    // the signed version is put in the folder and approved.
     let v1 = code_plugin(
-        &e.src.join("v1"),
+        &e.user,
         "com.victim.x",
         "1.0.0",
         &["network:api.example.com"],
     );
     sign_folder(&v1, &key);
     h.trust_signer(&key.key, "Victim Corp").unwrap();
-    h.install(&v1, InstallOptions::default()).unwrap();
+    h.approve_files("com.victim.x").unwrap();
     h.grant("com.victim.x", "network:api.example.com", None, &[])
         .unwrap();
     assert_eq!(status(&h, "com.victim.x"), &Status::Active);
@@ -1164,15 +1180,17 @@ fn a_stale_staging_token_is_checked_again() {
     );
     let token = h.stage(&evil).unwrap().token; // nothing pinned yet
     let key = keygen("Victim Corp").unwrap();
+    // Pinned meanwhile without another install sheet (which would drop the staged copy):
+    // the signed version is put in the folder and approved.
     let v1 = code_plugin(
-        &e.src.join("v1"),
+        &e.user,
         "com.victim.x",
         "1.0.0",
         &["network:api.example.com"],
     );
     sign_folder(&v1, &key);
     h.trust_signer(&key.key, "Victim Corp").unwrap();
-    h.install(&v1, InstallOptions::default()).unwrap();
+    h.approve_files("com.victim.x").unwrap();
     h.grant("com.victim.x", "network:api.example.com", None, &[])
         .unwrap();
     let r = h.install_staged(&token, InstallOptions::default());
@@ -1264,7 +1282,7 @@ fn a_removed_plugin_doesnt_come_back_from_replaced() {
         InstallOptions::default(),
     )
     .unwrap();
-    let dest = h.user_folder("com.example.a").unwrap();
+    let dest = copy_of(&h, "com.example.a", Origin::User);
     let aside = e.user.join(".replaced/com.example.a@0123abcd");
     fs::create_dir_all(aside.parent().unwrap()).unwrap();
     fs::rename(&dest, &aside).unwrap(); // left by a failed update, then the user removed it
@@ -1400,7 +1418,10 @@ fn feature_plugins_start_off_and_switch_their_feature() {
     // No plug-in declares it: off.
     assert!(!h.feature_enabled("google-photos"));
     // Bundled: disabled, never removed.
-    assert!(h.user_folder("luxtable.immich").is_err());
+    assert!(
+        h.user_folder(&copy_of(&h, "luxtable.immich", Origin::BuiltIn))
+            .is_err()
+    );
 }
 
 #[test]
@@ -1620,4 +1641,349 @@ fn packages_from_before_the_rename_still_install_and_old_ids_stay_reserved() {
     assert!(h.stage(&src).unwrap_err().to_string().contains("reserved"));
     assert!(crate::manifest::is_reserved_id("darkslide.looks"));
     assert!(!crate::manifest::is_reserved_id("com.darkslide.x"));
+}
+
+/// Approving changed files is an update, not a renewal. An unsigned plug-in
+/// asks for its Allow again and keeps only the grants its new manifest asks for.
+#[test]
+fn approving_changed_files_asks_again_like_an_update() {
+    let e = env();
+    let mut h = e.host();
+    let src = code_plugin(
+        &e.src,
+        "com.example.u",
+        "1.0.0",
+        &["photo_metadata", "clock"],
+    );
+    h.install(&src, InstallOptions::default()).unwrap();
+    h.allow_unsigned("com.example.u").unwrap();
+    h.grant("com.example.u", "photo_metadata", None, &[])
+        .unwrap();
+    h.grant("com.example.u", "clock", None, &[]).unwrap();
+    assert_eq!(status(&h, "com.example.u"), &Status::Active);
+
+    // Its files change in place: other code, and it no longer asks for the clock.
+    let dir = copy_of(&h, "com.example.u", Origin::User);
+    let toml = fs::read_to_string(dir.join(MANIFEST_FILE))
+        .unwrap()
+        .replace(
+            r#"permissions = ["photo_metadata", "clock"]"#,
+            r#"permissions = ["photo_metadata"]"#,
+        );
+    fs::write(dir.join(MANIFEST_FILE), toml).unwrap();
+    h.reload();
+    assert_eq!(needs(&h, "com.example.u"), [Approval::Changed]);
+    h.approve_files("com.example.u").unwrap();
+    assert_eq!(
+        needs(&h, "com.example.u"),
+        [Approval::AllowUnsignedCode],
+        "the Allow was for the files as they were"
+    );
+    assert_eq!(
+        h.granted("com.example.u"),
+        [Permission::PhotoMetadata].into_iter().collect(),
+        "a grant the new manifest doesn't ask for goes"
+    );
+    // Approving the same files again changes nothing.
+    h.allow_unsigned("com.example.u").unwrap();
+    h.approve_files("com.example.u").unwrap();
+    assert_eq!(status(&h, "com.example.u"), &Status::Active);
+}
+
+/// Changed files of a signed plug-in keep their file and network grants only
+/// when the pinned key signed them; an unsigned plug-in's never carry over.
+#[test]
+fn approving_changed_files_keeps_sensitive_grants_only_for_the_pinned_key() {
+    let e = env();
+    let mut h = e.host();
+    let key = keygen("Alice").unwrap();
+    let src = code_plugin(
+        &e.src,
+        "com.example.s",
+        "1.0.0",
+        &["network:api.example.com"],
+    );
+    sign_folder(&src, &key);
+    h.trust_signer(&key.key, "Alice").unwrap();
+    h.install(&src, InstallOptions::default()).unwrap();
+    h.grant("com.example.s", "network:api.example.com", None, &[])
+        .unwrap();
+    let dir = copy_of(&h, "com.example.s", Origin::User);
+    fs::write(dir.join("notes.txt"), "v2").unwrap();
+    sign_folder(&dir, &key);
+    h.reload();
+    h.approve_files("com.example.s").unwrap();
+    assert_eq!(status(&h, "com.example.s"), &Status::Active);
+
+    h.set_allow_unsigned_code(true).unwrap();
+    let src = code_plugin(
+        &e.src,
+        "com.example.u",
+        "1.0.0",
+        &["network:api.example.com"],
+    );
+    h.install(&src, InstallOptions::default()).unwrap();
+    h.grant("com.example.u", "network:api.example.com", None, &[])
+        .unwrap();
+    assert_eq!(status(&h, "com.example.u"), &Status::Active);
+    let dir = copy_of(&h, "com.example.u", Origin::User);
+    fs::write(dir.join("notes.txt"), "v2").unwrap();
+    h.reload();
+    h.approve_files("com.example.u").unwrap();
+    assert_eq!(
+        needs(&h, "com.example.u"),
+        [Approval::Grant(
+            Permission::parse("network:api.example.com").unwrap()
+        )]
+    );
+}
+
+/// A folder put beside an installed plug-in never replaces it, whatever
+/// version it claims: the copy that was installed or approved wins the clash.
+#[test]
+fn a_hand_placed_copy_never_shadows_the_installed_one() {
+    let e = env();
+    let mut h = e.host();
+    h.install(
+        &data_plugin(&e.src, "a", "com.example.a", "1.0.0"),
+        InstallOptions::default(),
+    )
+    .unwrap();
+    let rogue = data_plugin(&e.user, "zz", "com.example.a", "9.0.0");
+    h.reload();
+    let installed = h.active("com.example.a").expect("still active");
+    assert_eq!(
+        installed.manifest.as_ref().unwrap().version.to_string(),
+        "1.0.0"
+    );
+    let shadowed = h.plugins().iter().find(|p| p.dir == rogue).unwrap();
+    assert!(matches!(&shadowed.status, Status::Shadowed { by } if *by == installed.dir));
+    // A development folder still wins over the installed copy.
+    h.set_allow_unsigned_code(true).unwrap();
+    h.add_dev_folder(&data_plugin(&e.outside, "dev", "com.example.a", "0.1.0"))
+        .unwrap();
+    assert_eq!(h.active("com.example.a").unwrap().origin, Origin::Dev);
+}
+
+/// Removing a folder removes that folder. A copy signed by another key that
+/// was put beside the installed plug-in goes without touching the plug-in, its grants
+/// or its pinned signer.
+#[test]
+fn removing_a_rogue_copy_keeps_the_installed_plugin_and_its_pin() {
+    let e = env();
+    let mut h = e.host();
+    let (alice, mallory) = (keygen("Alice").unwrap(), keygen("Mallory").unwrap());
+    let src = code_plugin(&e.src, "com.example.s", "1.0.0", &["clock"]);
+    sign_folder(&src, &alice);
+    h.trust_signer(&alice.key, "Alice").unwrap();
+    h.install(&src, InstallOptions::default()).unwrap();
+    h.grant("com.example.s", "clock", None, &[]).unwrap();
+    let genuine = copy_of(&h, "com.example.s", Origin::User);
+
+    let rogue = e.user.join("zz.ltplugin");
+    fs::rename(
+        code_plugin(&e.src.join("m"), "com.example.s", "9.0.0", &["clock"]),
+        &rogue,
+    )
+    .unwrap();
+    sign_folder(&rogue, &mallory);
+    h.reload();
+    let listed = h.plugins().iter().find(|p| p.dir == rogue).unwrap();
+    assert!(err(&listed.status).contains("different key"));
+
+    // What the Remove button of the rogue row does.
+    assert_eq!(h.user_folder(&rogue).unwrap(), rogue);
+    fs::remove_dir_all(&rogue).unwrap();
+    h.forget("com.example.s").unwrap();
+    assert!(genuine.is_dir());
+    assert_eq!(status(&h, "com.example.s"), &Status::Active);
+    assert_eq!(
+        h.plugins()
+            .iter()
+            .filter(|p| p.origin == Origin::User)
+            .count(),
+        1
+    );
+    assert_eq!(h.granted("com.example.s").len(), 1);
+    // The pin still holds: the other key's copy is refused when it comes back.
+    fs::rename(
+        code_plugin(&e.src.join("m"), "com.example.s", "9.0.0", &["clock"]),
+        &rogue,
+    )
+    .unwrap();
+    sign_folder(&rogue, &mallory);
+    h.reload();
+    let listed = h.plugins().iter().find(|p| p.dir == rogue).unwrap();
+    assert!(err(&listed.status).contains("different key"));
+
+    // Removing the installed copy itself forgets the pin, as before.
+    assert_eq!(h.user_folder(&genuine).unwrap(), genuine);
+    fs::remove_dir_all(&genuine).unwrap();
+    h.forget("com.example.s").unwrap();
+    assert!(h.granted("com.example.s").is_empty());
+    assert_eq!(
+        needs(&h, "com.example.s")[0],
+        Approval::NotInstalled,
+        "the remaining copy is a new plug-in now"
+    );
+    // A folder that isn't a listed plug-in can't be asked for.
+    assert!(h.user_folder(&e.outside).is_err());
+    // One whose manifest doesn't read can be removed too.
+    let broken = e.user.join("broken.ltplugin");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join(MANIFEST_FILE), "manifest = ").unwrap();
+    h.reload();
+    assert_eq!(h.user_folder(&broken).unwrap(), broken);
+}
+
+/// Only an active plug-in keeps its files in memory; one that waits, is off or didn't
+/// load is read again when something is decided about it.
+#[test]
+fn only_active_plugins_keep_their_bytes() {
+    let e = env();
+    let mut h = e.host();
+    h.install(
+        &data_plugin(&e.src, "a", "com.example.a", "1.0.0"),
+        InstallOptions::default(),
+    )
+    .unwrap();
+    data_plugin(&e.user, "waiting", "com.example.w", "1.0.0");
+    let bad = data_plugin(&e.user, "bad", "com.example.bad", "1.0.0");
+    fs::remove_file(bad.join("looks.json")).unwrap();
+    h.reload();
+    let held = |h: &Host, id: &str| {
+        let p = h.plugins().iter().find(|p| p.id() == Some(id)).unwrap();
+        p.package.names().count()
+    };
+    assert_eq!(held(&h, "com.example.a"), 2);
+    assert_eq!(held(&h, "com.example.w"), 0);
+    assert_eq!(held(&h, "com.example.bad"), 0);
+    h.approve_files("com.example.w").unwrap();
+    assert_eq!(held(&h, "com.example.w"), 2);
+    assert_eq!(h.data(Kind::Looks).0.len(), 2);
+    h.set_enabled("com.example.a", false).unwrap();
+    assert_eq!(held(&h, "com.example.a"), 0);
+}
+
+/// A package dropped while another waits in its install sheet replaces it: the earlier
+/// staged copy is deleted, not kept until it expires.
+#[test]
+fn staging_another_package_drops_the_earlier_copy() {
+    let e = env();
+    let mut h = e.host();
+    let first = h
+        .stage(&data_plugin(&e.src, "a", "com.example.a", "1.0.0"))
+        .unwrap()
+        .token;
+    let dir = h.staged[&first].dir.clone();
+    assert!(dir.is_dir());
+    let second = h
+        .stage(&data_plugin(&e.src, "b", "com.example.b", "1.0.0"))
+        .unwrap()
+        .token;
+    assert!(!dir.exists());
+    assert_eq!(h.staged.keys().collect::<Vec<_>>(), [&second]);
+    assert!(h.install_staged(&first, InstallOptions::default()).is_err());
+    h.install_staged(&second, InstallOptions::default())
+        .unwrap();
+}
+
+/// An installed copy holds no executable file: the bit is cleared when it is staged, and
+/// a signed package that has one (the signature covers the bit) is refused.
+#[test]
+fn installing_clears_the_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let mut h = e.host();
+    let src = data_plugin(&e.src, "a", "com.example.a", "1.0.0");
+    fs::write(src.join("tool"), "#!/bin/sh\n").unwrap();
+    for f in ["tool", "looks.json"] {
+        fs::set_permissions(src.join(f), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    h.install(&src, InstallOptions::default()).unwrap();
+    assert_eq!(status(&h, "com.example.a"), &Status::Active);
+    let dir = copy_of(&h, "com.example.a", Origin::User);
+    for f in ["tool", "looks.json", MANIFEST_FILE] {
+        let mode = fs::metadata(dir.join(f)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "{f}");
+    }
+
+    let signed = data_plugin(&e.src, "s", "com.example.s", "1.0.0");
+    fs::set_permissions(signed.join("looks.json"), fs::Permissions::from_mode(0o755)).unwrap();
+    sign_folder(&signed, &keygen("Alice").unwrap());
+    let e2 = h.stage(&signed).unwrap_err().to_string();
+    assert!(e2.contains("`looks.json` marked executable"), "{e2}");
+}
+
+/// Text from a package that reaches the Plugins pane (a load problem quoting the
+/// manifest, a pack problem quoting an item) is one clean line with a cap.
+#[test]
+fn load_problems_are_shown_as_one_capped_line() {
+    let e = env();
+    let d = data_plugin(&e.user, "a", "com.example.a", "1.0.0");
+    let id = format!("Fake\\nAlert \\u202E{}", "x".repeat(5000));
+    fs::write(
+        d.join(MANIFEST_FILE),
+        format!("manifest = 1\nid = \"{id}\"\nname = \"N\"\nversion = \"1.0.0\"\napi = 1\n"),
+    )
+    .unwrap();
+    let mut h = e.host();
+    let p = h.plugins().iter().find(|p| p.dir == d).unwrap();
+    let m = err(&p.status);
+    assert!(m.starts_with("`id` \"Fake Alert xxx"), "{m}");
+    assert_eq!(m.chars().count(), crate::text::MESSAGE_MAX);
+
+    let looks = data_plugin(&e.user, "b", "com.example.b", "1.0.0");
+    let name = format!("a\\nb{}", "y".repeat(5000));
+    fs::write(
+        looks.join("looks.json"),
+        format!(r#"[{{"id":"{name}","name":"T"}}]"#),
+    )
+    .unwrap();
+    h.reload();
+    h.approve_files("com.example.b").unwrap();
+    let errors = h.data(Kind::Looks).1;
+    assert!(errors[0].contains("look `a byyy"), "{errors:?}");
+    assert_eq!(errors[0].chars().count(), crate::text::MESSAGE_MAX);
+}
+
+/// A plug-in installed when keys were kept as their `SIGNATURE` spelled them (here in
+/// uppercase) keeps its trusted signer and its pin: both are read in the one spelling.
+#[test]
+fn a_pin_stored_in_another_spelling_keeps_working() {
+    let e = env();
+    let key = keygen("Jane").unwrap();
+    let upper = key.key.to_ascii_uppercase();
+    let dir = code_plugin(&e.user, "com.example.s", "1.0.0", &[]);
+    let files = Package::read_dir(&dir).unwrap().hashes();
+    let sig = trust::sign_spelled_for_tests(&files, &key, &upper);
+    fs::write(
+        dir.join(SIGNATURE_FILE),
+        serde_json::to_string(&sig).unwrap(),
+    )
+    .unwrap();
+    let mut old = State::default();
+    old.trusted_signers.insert(upper.clone(), "Jane".into());
+    *old.plugin("com.example.s") = PluginState {
+        enabled: true,
+        files: Some(files),
+        version: Some("1.0.0".into()),
+        signer: Some(upper.clone()),
+        ..PluginState::default()
+    };
+    old.save(&e.user).unwrap();
+
+    let mut h = e.host();
+    assert_eq!(status(&h, "com.example.s"), &Status::Active);
+    let p = h.active("com.example.s").unwrap();
+    assert!(matches!(&p.trust, Trust::Signed(s) if s.key == key.key));
+    // Trusting and untrusting take either spelling.
+    h.untrust_signer(&upper).unwrap();
+    assert!(matches!(
+        needs(&h, "com.example.s")[..],
+        [Approval::TrustSigner(_)]
+    ));
+    h.trust_signer(&upper, "Jane").unwrap();
+    assert_eq!(status(&h, "com.example.s"), &Status::Active);
+    assert!(h.trusted_signers().contains_key(&key.key));
 }

@@ -196,14 +196,15 @@ public final class PluginStore {
     /// Settings ▸ Plug-ins ▸ "Allow unsigned code plug-ins" (for authors: every unsigned plug-in).
     public func setAllowUnsignedCode(_ on: Bool) async { await perform { try $0.setAllowUnsignedCode(allow: on) } }
 
-    /// Move an installed plug-in to the Trash (built-ins can only be disabled); its
-    /// grants and pinned signer go with it.
-    public func remove(_ id: String) async {
+    /// Move a plug-in's folder to the Trash (built-ins can only be disabled): the folder
+    /// of this row, never another copy with its id. The id's grants and pinned signer go
+    /// only when the copy they were given to is the one removed.
+    public func remove(_ record: PluginRecord) async {
         let trash = self.trash
         await perform { host in
-            let folder = try host.userFolder(id: id)
+            let folder = try host.userFolder(path: record.path)
             try trash(URL(fileURLWithPath: folder, isDirectory: true))
-            try host.forget(id: id)
+            try host.forget(id: record.id)
         }
     }
 
@@ -327,13 +328,17 @@ public enum PluginInstallText {
 
     public static func adds(_ p: PluginInstallPreview) -> String {
         let list = p.contributions.isEmpty ? String(localized: "nothing this Luxtable supports")
-            : p.contributions.map(\.name).joined(separator: ", ")
+            : p.contributions.map { "“\($0.name)”" }.joined(separator: ", ")
         return String(localized: "Adds: \(list)")
     }
 
-    public static func replaces(_ p: PluginInstallPreview) -> String? {
+    /// What installing replaces, by the installed plug-in's own name (`installed`: the
+    /// store's records): a package may carry another name than the plug-in whose id it has.
+    public static func replaces(_ p: PluginInstallPreview, installed: [PluginRecord]) -> String? {
         guard let old = p.replaces else { return nil }
-        return p.downgrade ? String(localized: "Version \(old) is installed: this is older and replaces it.")
-            : String(localized: "Replaces version \(old).")
+        let copies = installed.filter { $0.id == p.id && !$0.builtIn && !$0.dev }
+        let name = (copies.first { $0.state != .shadowed } ?? copies.first)?.name ?? p.id
+        return p.downgrade ? String(localized: "“\(name)” version \(old) is installed: this is older and replaces it.")
+            : String(localized: "Replaces “\(name)” version \(old).")
     }
 }

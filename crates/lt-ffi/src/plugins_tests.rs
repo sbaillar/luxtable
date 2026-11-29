@@ -101,7 +101,7 @@ fn bundled_looks_reach_the_app() {
     assert_eq!(h.data_packs(PluginDataKind::Styles).packs.len(), 1);
     h.set_enabled("luxtable.looks".into(), false).unwrap();
     assert_eq!(record(&h, "luxtable.looks").state, PluginState::Disabled);
-    assert!(h.user_folder("luxtable.looks".into()).is_err());
+    assert!(h.user_folder(record(&h, "luxtable.looks").path).is_err());
     assert_eq!(h.state_error(), None);
 }
 
@@ -202,7 +202,10 @@ fn installs_stage_then_wait_for_approvals() {
         PluginState::NeedsApproval
     );
     // Removal: the app trashes the folder, then the host forgets the grants.
-    fs::remove_dir_all(h.user_folder("com.example.border".into()).unwrap()).unwrap();
+    let folder = h
+        .user_folder(record(&h, "com.example.border").path)
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
     h.forget("com.example.border".into()).unwrap();
     assert!(h.list().iter().all(|r| r.id != "com.example.border"));
 }
@@ -268,7 +271,7 @@ fn changes_shadowing_errors_and_dev_folders_are_listed() {
     let e = env();
     let h = PluginHost::open(None, s(&e.user));
     install(&h, &looks(&e.src, "com.example.l", "1.0.0"), false).unwrap();
-    let dir = PathBuf::from(h.user_folder("com.example.l".into()).unwrap());
+    let dir = PathBuf::from(record(&h, "com.example.l").path);
     fs::write(dir.join("l.json"), "[]").unwrap();
     let old = looks(&e.user, "old", "0.9.0");
     let t = fs::read_to_string(old.join("plugin.toml")).unwrap();
@@ -610,4 +613,83 @@ fn errors_map_to_lt_errors() {
         DsError::InvalidArgument { .. }
     ));
     assert_eq!(space_name(OutputSpace::Rec2020), "rec2020");
+}
+
+/// Remove names the row's folder. A second folder with an installed plug-in's
+/// id (here one that doesn't load) is removed by its path; the
+/// installed plug-in and what was granted to it stay.
+#[test]
+fn removing_one_folder_leaves_the_other_copy_of_its_id() {
+    let _g = serial();
+    let e = env();
+    let h = PluginHost::open(None, s(&e.user));
+    h.set_allow_unsigned_code(true).unwrap();
+    install(
+        &h,
+        &border(&e.src, "com.example.b", "\"photo_metadata\""),
+        false,
+    )
+    .unwrap();
+    h.grant(
+        "com.example.b".into(),
+        "photo_metadata".into(),
+        None,
+        vec![],
+    )
+    .unwrap();
+    let genuine = record(&h, "com.example.b").path;
+
+    let rogue = e.user.join("zz.ltplugin");
+    fs::rename(border(&e.src.join("r"), "com.example.b", ""), &rogue).unwrap();
+    fs::remove_file(rogue.join("border.wat")).unwrap();
+    h.reload();
+    let row = h.list().into_iter().find(|r| r.path == s(&rogue)).unwrap();
+    assert_eq!(
+        (row.id.as_str(), row.state),
+        ("com.example.b", PluginState::Error)
+    );
+
+    assert_eq!(h.user_folder(row.path).unwrap(), s(&rogue));
+    fs::remove_dir_all(&rogue).unwrap();
+    h.forget(row.id).unwrap();
+    let left = h.list();
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        (left[0].path.as_str(), left[0].state),
+        (genuine.as_str(), PluginState::Active)
+    );
+    assert!(left[0].permissions[0].granted);
+    assert!(h.user_folder(s(&e.src)).is_err(), "not a plug-in folder");
+}
+
+/// Text a package controls reaches the pane as one capped line: a refused install
+/// quoting its manifest, and a warning quoting an unknown key.
+#[test]
+fn package_text_in_errors_and_warnings_is_one_capped_line() {
+    let _g = serial();
+    let e = env();
+    let h = PluginHost::open(None, s(&e.user));
+    let src = looks(&e.src, "com.example.l", "1.0.0");
+    let toml = fs::read_to_string(src.join("plugin.toml")).unwrap();
+    let long = "y".repeat(2000);
+    fs::write(
+        src.join("plugin.toml"),
+        toml.replace("com.example.l", &format!("Fake\\nAlert{long}")),
+    )
+    .unwrap();
+    let DsError::InvalidArgument { message } = h.preview(s(&src)).unwrap_err() else {
+        panic!("not a refusal")
+    };
+    assert!(message.starts_with("`id` \"Fake Alertyyy"), "{message}");
+    assert_eq!(message.chars().count(), lt_plugin::text::MESSAGE_MAX);
+
+    fs::write(
+        src.join("plugin.toml"),
+        format!("\"odd\\nkey{long}\" = 1\n{toml}"),
+    )
+    .unwrap();
+    install(&h, &src, false).unwrap();
+    let w = &record(&h, "com.example.l").warnings[0];
+    assert!(w.starts_with("unknown key `odd keyyyy"), "{w}");
+    assert_eq!(w.chars().count(), lt_plugin::text::MESSAGE_MAX);
 }

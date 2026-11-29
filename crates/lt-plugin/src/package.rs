@@ -102,6 +102,13 @@ impl Package {
                         "`{rel}` is a hard link; plug-ins can't contain links"
                     )));
                 }
+                // Before anything is allocated for it: a sparse file can claim any length.
+                if meta.len() > MAX_PACKAGE_BYTES {
+                    return Err(PluginError::Invalid(format!(
+                        "`{rel}` is larger than {} MB",
+                        MAX_PACKAGE_BYTES >> 20
+                    )));
+                }
                 let mut f = fs::OpenOptions::new()
                     .read(true)
                     .custom_flags(libc_o_nofollow())
@@ -282,6 +289,17 @@ impl Package {
     pub fn remove(&mut self, rel: &str) {
         self.files.remove(rel);
         self.executable.remove(rel);
+    }
+
+    /// The files marked executable.
+    pub fn executables(&self) -> impl Iterator<Item = &str> {
+        self.executable.iter().map(String::as_str)
+    }
+
+    /// Mark no file executable (an installed copy: nothing in a plug-in is run as a
+    /// program).
+    pub fn clear_executable(&mut self) {
+        self.executable.clear();
     }
 
     /// The package as a `.ltplugin` zip (deflated, byte-sorted names, modes kept).

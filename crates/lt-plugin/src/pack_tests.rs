@@ -202,3 +202,72 @@ fn unknown_item_fields_leave_that_item_out() {
     assert_eq!(n.skipped.len(), 2, "{:?}", n.skipped);
     assert!(n.skipped[1].contains("style 2"));
 }
+
+/// A style's colour ranges and skin tone are checked like its other values: the app's
+/// own shape, each field in its range, a capped count. Anything else leaves the style out.
+#[test]
+fn style_ranges_and_skin_tone_are_checked() {
+    let range = |hue: &str| {
+        format!(
+            r#"{{"centerHue":{hue},"width":45,"smoothness":0.5,"hueShift":-5,"saturation":20,"lightness":0}}"#
+        )
+    };
+    let style =
+        |extra: &str| format!(r#"[{{"name":"A","section":"F","groups":["colorEditor"],{extra}}}]"#);
+    let ok = style(&format!(
+        r#""ranges":[{r}],"skin":{{"range":{r},"hueUniformity":40,"saturationUniformity":0,"lightnessUniformity":100}}"#,
+        r = range("25")
+    ));
+    let n = normalize(Kind::Styles, "p.q", false, ok.as_bytes()).unwrap();
+    assert!(n.skipped.is_empty(), "{:?}", n.skipped);
+    let out: Vec<StyleItem> = serde_json::from_str(&n.json).unwrap();
+    assert_eq!(out[0].ranges.as_ref().unwrap()[0].center_hue, 25.0);
+    assert_eq!(out[0].skin.as_ref().unwrap().hue_uniformity, 40.0);
+    // The app reads the same keys back.
+    assert!(n.json.contains(r#""centerHue":25.0"#) && n.json.contains(r#""hueShift":-5.0"#));
+
+    let many = vec![range("10"); lt_core::limits::MAX_SHAPES + 1].join(",");
+    let cases = [
+        (
+            format!(r#""ranges":[{}]"#, range("1e30")),
+            "colour range 1: `centerHue` is",
+        ),
+        (
+            format!(
+                r#""ranges":[{},{}]"#,
+                range("10"),
+                range("10").replace("45", "-1")
+            ),
+            "colour range 2: `width` is -1",
+        ),
+        (format!(r#""ranges":[{many}]"#), "at most 64 colour ranges"),
+        (r#""ranges":"all""#.to_owned(), "needs a newer Luxtable?"),
+        (r#""ranges":[{"centerHue":1}]"#.to_owned(), "missing field"),
+        (
+            format!(
+                r#""ranges":[{}]"#,
+                range("10").replace('}', r#","glow":1}"#)
+            ),
+            "unknown field `glow`",
+        ),
+        (
+            format!(
+                r#""skin":{{"range":{},"hueUniformity":0,"saturationUniformity":0,"lightnessUniformity":0}}"#,
+                range("10").replace("0.5", "7")
+            ),
+            "skin tone: `smoothness` is 7",
+        ),
+        (
+            format!(
+                r#""skin":{{"range":{},"hueUniformity":101,"saturationUniformity":0,"lightnessUniformity":0}}"#,
+                range("10")
+            ),
+            "skin tone: `hueUniformity` is 101",
+        ),
+    ];
+    for (extra, why) in cases {
+        let n = normalize(Kind::Styles, "p.q", false, style(&extra).as_bytes()).unwrap();
+        assert_eq!(n.json, "[]", "{extra}");
+        assert!(n.skipped[0].contains(why), "{extra}: {:?}", n.skipped);
+    }
+}

@@ -36,6 +36,12 @@ pub const FUEL_SETUP: u64 = 10_000_000;
 /// Fuel per strip: a base plus this much per pixel handed over.
 pub const FUEL_BASE: u64 = 5_000_000;
 pub const FUEL_PER_PIXEL: u64 = 400;
+/// Fuel handed to a running call at a time: between two slices the host looks at the
+/// clock and at Cancel, so neither waits for the call's whole budget.
+pub const FUEL_SLICE: u64 = 5_000_000;
+/// The longest one call (an entry point, one strip) may run, whatever fuel it has left:
+/// fuel counts instructions, and a module can spend few of them on slow host calls.
+pub const CALL_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 /// Failures in a row after which a contribution stops running until relaunch.
 pub const MAX_FAILURES: u32 = 3;
 const MAX_LOG: usize = 2000;
@@ -259,7 +265,10 @@ fn host_functions(l: &mut Linker<HostState>, module: &str) -> Result<(), PluginE
         module,
         "error",
         |caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-            let msg = memory(&caller).and_then(|m| read_str(&caller, m, ptr, len));
+            // Shown to the user: one clean line, capped.
+            let msg = memory(&caller)
+                .and_then(|m| read_str(&caller, m, ptr, len))
+                .map(|m| crate::text::message(&m));
             let mut caller = caller;
             caller.data_mut().error = msg;
         },
@@ -356,6 +365,8 @@ pub struct PostProcessor {
     entry: String,
     apron_rows: u32,
     failures: AtomicU32,
+    /// [`CALL_TIME`] (shorter in tests).
+    call_time: std::time::Duration,
 }
 
 /// One instance for one image: its store, its buffers, its entry points.
@@ -385,7 +396,15 @@ impl PostProcessor {
             entry,
             apron_rows: apron_rows.min(256),
             failures: AtomicU32::new(0),
+            call_time: CALL_TIME,
         })
+    }
+
+    /// With another time limit per call.
+    #[cfg(test)]
+    pub(crate) fn with_call_time(mut self, limit: std::time::Duration) -> Self {
+        self.call_time = limit;
+        self
     }
 
     /// Whether it stopped after [`MAX_FAILURES`] failures in a row.
@@ -557,8 +576,43 @@ impl<'a> Session<'a> {
                 self.pp
                     .fail(format!("`{name}` has the wrong signature: {e}"))
             })?;
-        f.call(&mut self.store, args)
-            .map_err(|e| self.pp.fail(trap_text(&self.store, &e)))
+        // The fuel the caller set is the call's whole budget; it runs in slices.
+        let mut left = self.store.get_fuel().map_err(|e| self.pp.fail(e))?;
+        let started = std::time::Instant::now();
+        let first = left.min(FUEL_SLICE);
+        left -= first;
+        self.store.set_fuel(first).map_err(|e| self.pp.fail(e))?;
+        let mut call = f.call_resumable(&mut self.store, args);
+        loop {
+            let more = match call.map_err(|e| self.pp.fail(trap_text(&self.store, &e)))? {
+                wasmi::TypedResumableCall::Finished(r) => return Ok(r),
+                wasmi::TypedResumableCall::HostTrap(t) => {
+                    return Err(self.pp.fail(trap_text(&self.store, t.host_error())));
+                }
+                wasmi::TypedResumableCall::OutOfFuel(more) => more,
+            };
+            if (self.store.data().cancelled)() {
+                return Err(PluginError::Cancelled);
+            }
+            let have = self.store.get_fuel().map_err(|e| self.pp.fail(e))?;
+            let grant = FUEL_SLICE
+                .max(more.required_fuel().saturating_sub(have))
+                .min(left);
+            if have + grant < more.required_fuel() {
+                return Err(self.pp.fail("took too long and was stopped"));
+            }
+            if started.elapsed() >= self.pp.call_time {
+                return Err(self.pp.fail(format!(
+                    "ran for more than {} s and was stopped",
+                    self.pp.call_time.as_secs()
+                )));
+            }
+            left -= grant;
+            self.store
+                .set_fuel(have + grant)
+                .map_err(|e| self.pp.fail(e))?;
+            call = more.resume(&mut self.store);
+        }
     }
 
     /// `lt_alloc(len)` with its own small fuel budget, bounds-checked.

@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::PluginError;
@@ -51,7 +51,8 @@ pub struct KeyFile {
     pub secret: String,
 }
 
-/// A verified signer: the name it claims and its public key (hex).
+/// A verified signer: the name it claims and its public key (lowercase hex: one
+/// spelling per key, whatever case its `SIGNATURE` used).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signer {
     pub name: String,
@@ -153,16 +154,18 @@ pub fn verify(files: &FileHashes, sig: &SignatureFile) -> Result<Signer, PluginE
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| bad("bad signature"))?;
     let signature = Signature::from_bytes(&s);
+    // Strict: a weak key (one a signature for any message can be made for) and a
+    // malleable signature are refused.
     [DOMAIN, LEGACY_DOMAIN]
         .iter()
         .find(|d| {
-            key.verify(&message(d, files, &sig.signer, &sig.key), &signature)
+            key.verify_strict(&message(d, files, &sig.signer, &sig.key), &signature)
                 .is_ok()
         })
         .ok_or_else(|| bad("the signature doesn't match the files (changed after signing?)"))?;
     Ok(Signer {
         name: crate::text::clean(&sig.signer, 60),
-        key: sig.key.clone(),
+        key: hex(key.as_bytes()),
     })
 }
 
@@ -201,14 +204,35 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
 /// A signature as the app made them before the rename (tests of the old domain).
 #[cfg(test)]
 pub(crate) fn sign_legacy_for_tests(files: &FileHashes, key: &KeyFile) -> SignatureFile {
+    sign_as_for_tests(LEGACY_DOMAIN, files, key, &key.key)
+}
+
+/// A signature whose file spells the public key as `spelled` (another tool's uppercase
+/// hex).
+#[cfg(test)]
+pub(crate) fn sign_spelled_for_tests(
+    files: &FileHashes,
+    key: &KeyFile,
+    spelled: &str,
+) -> SignatureFile {
+    sign_as_for_tests(DOMAIN, files, key, spelled)
+}
+
+#[cfg(test)]
+fn sign_as_for_tests(
+    domain: &[u8],
+    files: &FileHashes,
+    key: &KeyFile,
+    spelled: &str,
+) -> SignatureFile {
     let seed: [u8; 32] = unhex(&key.secret).unwrap().try_into().unwrap();
     let sk = SigningKey::from_bytes(&seed);
     SignatureFile {
         format: 1,
         signer: key.signer.clone(),
-        key: key.key.clone(),
+        key: spelled.to_owned(),
         signature: hex(&sk
-            .sign(&message(LEGACY_DOMAIN, files, &key.signer, &key.key))
+            .sign(&message(domain, files, &key.signer, spelled))
             .to_bytes()),
     }
 }
@@ -330,6 +354,30 @@ mod tests {
                 .to_string()
                 .contains("reserved")
         );
+    }
+
+    /// A key has one identity however its `SIGNATURE` spells it, and a weak key (the
+    /// curve's identity point: `R` = the key and `s` = 0 "sign" every message) is no
+    /// signer at all.
+    #[test]
+    fn keys_have_one_spelling_and_weak_keys_are_refused() {
+        let files: FileHashes = [("plugin.toml".to_owned(), "00".to_owned())].into();
+        let key = keygen("Tester").unwrap();
+        let upper = key.key.to_ascii_uppercase();
+        assert_ne!(upper, key.key);
+        let signer = verify(&files, &sign_spelled_for_tests(&files, &key, &upper)).unwrap();
+        assert_eq!(signer.key, key.key);
+        assert_eq!(signer.fingerprint(), fingerprint(&key.key));
+
+        let identity = format!("01{}", "00".repeat(31));
+        let forged = SignatureFile {
+            format: 1,
+            signer: "Anyone".into(),
+            key: identity.clone(),
+            signature: format!("{identity}{}", "00".repeat(32)),
+        };
+        let e = verify(&files, &forged).unwrap_err().to_string();
+        assert!(e.contains("doesn't match"), "{e}");
     }
 
     #[test]

@@ -75,6 +75,7 @@ impl State {
             Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
                 Ok(mut s) => {
                     s.migrate_legacy_ids();
+                    s.spell_keys_one_way();
                     (s, None)
                 }
                 Err(e) => {
@@ -123,6 +124,21 @@ impl State {
             if let Some(st) = self.plugins.remove(&id) {
                 let new = format!("{BUILTIN_PREFIX}{}", &id[LEGACY_BUILTIN_PREFIX.len()..]);
                 self.plugins.entry(new).or_insert(st);
+            }
+        }
+    }
+
+    /// A signer's key is its lowercase hex. A state written when a key was kept as its
+    /// `SIGNATURE` spelled it is read the same way, so trusted keys and pinned signers
+    /// keep matching.
+    fn spell_keys_one_way(&mut self) {
+        self.trusted_signers = std::mem::take(&mut self.trusted_signers)
+            .into_iter()
+            .map(|(key, name)| (key.to_ascii_lowercase(), name))
+            .collect();
+        for p in self.plugins.values_mut() {
+            if let Some(pin) = &mut p.signer {
+                pin.make_ascii_lowercase();
             }
         }
     }
@@ -179,6 +195,26 @@ mod tests {
         assert!(
             s.plugins["luxtable.archive"].enabled,
             "a new id already recorded wins"
+        );
+    }
+
+    #[test]
+    fn keys_stored_in_another_spelling_are_read_as_lowercase() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join(STATE_FILE),
+            br#"{"format":1,"trusted_signers":{"AB12CD":"Jane"},"plugins":{
+                "com.example.s":{"enabled":true,"signer":"AB12CD"},
+                "com.example.u":{"enabled":true,"signer":"unsigned"}}}"#,
+        )
+        .unwrap();
+        let (s, err) = State::load(d.path());
+        assert!(err.is_none());
+        assert_eq!(s.trusted_signers["ab12cd"], "Jane");
+        assert_eq!(s.plugins["com.example.s"].signer.as_deref(), Some("ab12cd"));
+        assert_eq!(
+            s.plugins["com.example.u"].signer.as_deref(),
+            Some("unsigned")
         );
     }
 
