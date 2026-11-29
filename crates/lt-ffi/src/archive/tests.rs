@@ -419,6 +419,13 @@ impl CommandRunner for Endless {
                 stderr: String::new(),
             });
         }
+        if cmd.args.iter().any(|a| a == "--dry-run") {
+            // The parallel copy's listing: nothing new, so the main pass runs alone.
+            return Ok(CommandOutput {
+                code: Some(0),
+                stderr: String::new(),
+            });
+        }
         self.started.store(true, Ordering::SeqCst);
         on_line("  1,000  10%  1.00MB/s  0:00:09 (xfr#1, to-chk=5/8)");
         while !cancel.load(Ordering::Relaxed) {

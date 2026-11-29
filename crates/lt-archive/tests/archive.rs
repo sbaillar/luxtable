@@ -43,6 +43,13 @@ impl CommandRunner for Fake {
                 stderr: String::new(),
             });
         }
+        if cmd.args.iter().any(|a| a == "--dry-run") {
+            // The parallel copy's listing: nothing new, so the main pass alone runs.
+            return Ok(CommandOutput {
+                code: Some(0),
+                stderr: String::new(),
+            });
+        }
         on_line("  10 100%  1.00MB/s 0:00:00 (xfr#1, to-chk=0/1)");
         if let Some(y) = &self.yank {
             fs::remove_dir_all(y).unwrap();
@@ -199,8 +206,8 @@ fn snapshot_failure_is_a_problem_but_the_originals_still_archive() {
     );
     assert_eq!(
         fake.calls.lock().unwrap().len(),
-        4,
-        "rsync still ran (version probe + 3 passes)"
+        5,
+        "rsync still ran (version probe, the parallel copy's dry run, 3 passes)"
     );
 }
 
@@ -432,6 +439,172 @@ fn real_rsync_keeps_an_original_removed_from_the_session() {
             "not moved to the archive trash either"
         );
     }
+}
+
+/// The real rsync, recording each command it runs.
+struct Recording(Mutex<Vec<CommandSpec>>);
+
+impl CommandRunner for Recording {
+    fn run(
+        &self,
+        cmd: &CommandSpec,
+        on_line: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> io::Result<CommandOutput> {
+        self.0.lock().unwrap().push(cmd.clone());
+        SystemRunner.run(cmd, on_line, cancel)
+    }
+}
+
+/// New and changed originals copied in parallel streams keep every promise of the
+/// single pass: a replaced original goes to the backup dir, one removed from the
+/// session stays archived, sidecars and the snapshot still land, nothing is
+/// half-copied.
+#[test]
+fn real_rsync_parallel_streams_archive_safely() {
+    // Both flavours where installed (rsync 3 from Homebrew, openrsync on macOS).
+    for program in lt_archive::rsync::DEFAULT_RSYNC_PATHS
+        .iter()
+        .map(PathBuf::from)
+    {
+        if program.is_file() {
+            parallel_streams_archive_safely(&program);
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one session through three runs, checked as one pass would be
+fn parallel_streams_archive_safely(program: &Path) {
+    let rec = Arc::new(Recording(Mutex::default()));
+    let rsync = RsyncRunner::detect_from(rec.clone(), &[program.to_path_buf()]).unwrap();
+    let streams = |rec: &Recording| {
+        let calls = rec.0.lock().unwrap();
+        let n = calls
+            .iter()
+            .filter(|c| {
+                c.args
+                    .iter()
+                    .any(|a| a.to_string_lossy().starts_with("--files-from="))
+            })
+            .count();
+        drop(calls);
+        rec.0.lock().unwrap().clear();
+        n
+    };
+    let t = tempfile::tempdir().unwrap();
+    let s = session(t.path());
+    let raw = |i: usize| format!("raw {i} ").repeat(1000 * i);
+    for i in 3..=12 {
+        fs::write(s.join(format!("Capture/DSC{i}.ARW")), raw(i)).unwrap();
+    }
+    let root = t.path().join("archive");
+    fs::create_dir(&root).unwrap();
+    let a = Archiver::new(
+        rsync.with_streams(3),
+        Some(Arc::new(Snap(Mutex::new(0), false))),
+    );
+    let target = ArchiveTarget::new(&root);
+    let first = a
+        .archive(&s, &target, now(), &mut |_| {}, &AtomicBool::new(false))
+        .unwrap();
+    assert!(first.problems.is_empty(), "{:?}", first.problems);
+    assert_eq!(streams(&rec), 3, "the parallel copy ran");
+    let d = &first.dest;
+    for i in 3..=12 {
+        assert_eq!(
+            fs::read_to_string(d.join(format!("Capture/DSC{i}.ARW"))).unwrap(),
+            raw(i)
+        );
+    }
+    assert_eq!(fs::read(d.join("Capture/DSC1.ARW")).unwrap(), b"raw v1");
+    assert!(d.join("Capture/.lt/settings/DSC1.ARW.json").exists());
+    assert_eq!(fs::read(d.join(SNAPSHOT_REL)).unwrap(), b"snapshot");
+    assert!(!d.join(".lt/cache").exists(), "cache excluded");
+    assert!(!d.join("Capture/DSC2.ARW.partial").exists());
+    // The run history counts what one pass would have sent: every file once,
+    // whichever stream sent it.
+    let single_root = t.path().join("single");
+    fs::create_dir(&single_root).unwrap();
+    let single = Archiver::new(
+        RsyncRunner::detect_from(Arc::new(SystemRunner), &[program.to_path_buf()])
+            .unwrap()
+            .with_streams(1),
+        Some(Arc::new(Snap(Mutex::new(0), false))),
+    )
+    .archive(
+        &s,
+        &ArchiveTarget::new(&single_root),
+        now(),
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(first.stats, single.stats);
+    assert!(
+        first.stats.files_transferred >= Some(11),
+        "{:?}",
+        first.stats
+    );
+
+    // Replace one original, remove another, add more: the second run goes parallel too.
+    fs::write(s.join("Capture/DSC4.ARW"), "edited ".repeat(5000)).unwrap();
+    fs::remove_file(s.join("Capture/DSC3.ARW")).unwrap();
+    for i in 13..=22 {
+        fs::write(s.join(format!("Capture/DSC{i}.ARW")), raw(i)).unwrap();
+    }
+    let second = a
+        .archive(
+            &s,
+            &target,
+            now() + Duration::from_secs(3600),
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert!(second.problems.is_empty(), "{:?}", second.problems);
+    assert_eq!(streams(&rec), 3);
+    // At least the 10 new originals and the replaced one.
+    assert!(
+        second.stats.files_transferred >= Some(11),
+        "{:?}",
+        second.stats
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("Capture/DSC4.ARW")).unwrap(),
+        "edited ".repeat(5000)
+    );
+    assert_eq!(
+        fs::read_to_string(d.join(&second.backup_dir).join("Capture/DSC4.ARW")).unwrap(),
+        raw(4),
+        "the replaced original is kept in the archive trash"
+    );
+    assert_eq!(
+        fs::read_to_string(d.join("Capture/DSC3.ARW")).unwrap(),
+        raw(3),
+        "an original removed from the session stays archived"
+    );
+    for i in 13..=22 {
+        assert_eq!(
+            fs::read_to_string(d.join(format!("Capture/DSC{i}.ARW"))).unwrap(),
+            raw(i)
+        );
+    }
+    // No partial transfer left under a real name or in the partial folder.
+    let partial = d.join(lt_archive::rsync::PARTIAL_DIR);
+    assert!(!partial.exists() || fs::read_dir(&partial).unwrap().next().is_none());
+
+    // Nothing new: the listing finds nothing and the usual passes alone run.
+    let third = a
+        .archive(
+            &s,
+            &target,
+            now() + Duration::from_secs(7200),
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(streams(&rec), 0);
+    assert_eq!(third.problems, [] as [String; 0]);
 }
 
 /// Thousands of rejected originals: one `--exclude-from` file, a short command line.
