@@ -1125,3 +1125,309 @@ fn an_archive_from_before_the_rename_is_still_claimed_and_left_as_it_was() {
         "Other (bbbb2222)"
     );
 }
+
+/// The mock behind a gauge: the most requests, and request body bytes, in flight at
+/// once. Each request is held a moment so that concurrent ones overlap.
+struct Gauge {
+    s3: Arc<MockS3>,
+    /// In flight now (requests, body bytes), then the most seen of each.
+    counts: std::sync::Mutex<[usize; 4]>,
+}
+
+impl Gauge {
+    fn new(s3: &Arc<MockS3>) -> Arc<Self> {
+        Arc::new(Self {
+            s3: s3.clone(),
+            counts: std::sync::Mutex::new([0; 4]),
+        })
+    }
+
+    /// (most requests, most body bytes) in flight at once.
+    fn max(&self) -> (usize, usize) {
+        let c = self.counts.lock().unwrap();
+        (c[2], c[3])
+    }
+}
+
+impl Transport for Gauge {
+    fn send(&self, r: Request) -> Result<Response, String> {
+        let len = r.body.len();
+        {
+            let mut c = self.counts.lock().unwrap();
+            c[0] += 1;
+            c[1] += len;
+            c[2] = c[2].max(c[0]);
+            c[3] = c[3].max(c[1]);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        let answer = self.s3.send(r);
+        let mut c = self.counts.lock().unwrap();
+        c[0] -= 1;
+        c[1] -= len;
+        answer
+    }
+}
+
+fn gauged(gauge: &Arc<Gauge>, workers: usize) -> ObjectDestination {
+    ObjectDestination::new(mock::config("p", false), gauge.clone(), mock::creds())
+        .unwrap()
+        .with_client(retry_fast)
+        .with_workers(workers)
+}
+
+/// 9 MB: two parts (8 MB and 1 MB), different for each `seed`.
+fn two_parts(seed: u8) -> Vec<u8> {
+    (0..PART_SIZE + 1_000_000)
+        .map(|i| (i % 253) as u8 ^ seed)
+        .collect()
+}
+
+/// `small` small files and `large` two-part files under `Capture/`, each different.
+fn many(dir: &Path, small: usize, large: usize) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    for i in 0..small {
+        files.push((format!("Capture/S{i:03}.jpg"), vec![i as u8; 1000 + i]));
+    }
+    for i in 0..large {
+        files.push((format!("Capture/L{i:03}.ARW"), two_parts(i as u8)));
+    }
+    for (rel, data) in &files {
+        write(&dir.join(rel), data);
+    }
+    files
+}
+
+/// `PutObject`s of `key` (not parts, not copies to it).
+fn uploaded_puts(s: &mock::MockState, key: &str) -> usize {
+    s.requests
+        .iter()
+        .filter(|r| r.method == "PUT" && r.key == key && !r.query.contains("partNumber"))
+        .count()
+}
+
+/// Several files go up at once, each exactly once with the right bytes; the figures and
+/// the progress add up across the workers, and memory stays at one part per worker.
+#[test]
+fn files_are_uploaded_in_parallel_once_each() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("S");
+    let files = many(&dir, 20, 4);
+    let s3 = Arc::new(MockS3::new());
+    let gauge = Gauge::new(&s3);
+    let d = gauged(&gauge, UPLOAD_WORKERS);
+    let none = AtomicBool::new(false);
+    let claimed = d.claim(&dir, "abc", None, &none).unwrap();
+    let mut seen: Vec<RsyncProgress> = Vec::new();
+    let out = d
+        .archive(
+            &source(&dir),
+            &claimed,
+            SystemTime::now(),
+            &mut |p| seen.push(p.clone()),
+            &none,
+        )
+        .unwrap();
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    let (requests, body) = gauge.max();
+    assert!(
+        (2..=UPLOAD_WORKERS).contains(&requests),
+        "{requests} requests at once"
+    );
+    assert!(
+        body <= UPLOAD_WORKERS * PART_SIZE,
+        "{body} bytes of requests in flight"
+    );
+    let total: u64 = files.iter().map(|(_, d)| d.len() as u64).sum::<u64>() + 8;
+    assert_eq!(
+        out.stats,
+        RunStats {
+            bytes_transferred: Some(total),
+            files_transferred: Some(25),
+            files_checked: Some(25),
+        },
+        "every file and the snapshot"
+    );
+    let s = s3.state();
+    for (rel, data) in &files {
+        let key = format!("p/S/{rel}");
+        assert_eq!(&s.object(&key).unwrap().data, data, "{rel}");
+        if data.len() <= PART_SIZE {
+            assert_eq!(uploaded_puts(&s, &key), 1, "{rel} sent once");
+        }
+    }
+    assert_eq!(s.count("POST", "uploads"), 4, "one multipart upload each");
+    assert_eq!(s.count("PUT", "partNumber="), 8);
+    assert!(s.uploads.is_empty());
+    assert!(s.requests.iter().all(|r| r.method != "DELETE"));
+    // Progress: one figure for all workers, never going back, ending complete.
+    assert!(seen.windows(2).all(|w| w[0].bytes <= w[1].bytes));
+    let last = seen.last().unwrap();
+    assert_eq!((last.bytes, last.percent), (total, 100));
+    assert_eq!(last.files_transferred, Some(25));
+    assert_eq!(last.to_check, Some((0, 25)));
+}
+
+/// One worker, or one file to send: requests go one at a time, as before.
+#[test]
+fn one_worker_or_one_file_stays_serial() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("S");
+    many(&dir, 6, 1);
+    let s3 = Arc::new(MockS3::new());
+    let gauge = Gauge::new(&s3);
+    let out = run(&gauged(&gauge, 1), &source(&dir), "abc").unwrap();
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    assert_eq!(out.stats.files_transferred, Some(8));
+    assert_eq!(gauge.max().0, 1);
+    // One file to send.
+    let one = t.path().join("One");
+    write(&one.join("a.jpg"), b"a");
+    let src = SessionSource {
+        snapshotter: None,
+        ..source(&one)
+    };
+    let s3 = Arc::new(MockS3::new());
+    let gauge = Gauge::new(&s3);
+    run(&gauged(&gauge, 8), &src, "abc").unwrap();
+    assert_eq!(gauge.max().0, 1);
+    assert_eq!(gauged(&gauge, 0).workers, 1, "at least one worker");
+}
+
+/// With every file changed at once, each one's previous version is still copied to
+/// the trash (and checked) before it is replaced.
+#[test]
+fn each_replaced_file_is_kept_in_the_trash_first_under_concurrency() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("S");
+    let files = many(&dir, 12, 2);
+    let s3 = Arc::new(MockS3::new());
+    let gauge = Gauge::new(&s3);
+    let d = gauged(&gauge, UPLOAD_WORKERS);
+    run(&d, &source(&dir), "abc").unwrap();
+    for (rel, data) in &files {
+        let mut new = data.clone();
+        new[0] ^= 0xff;
+        write(&dir.join(rel), &new);
+    }
+    let first = s3.state().requests.len();
+    let out = run(&d, &source(&dir), "abc").unwrap();
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    assert_eq!(out.stats.files_transferred, Some(14));
+    assert!(gauge.max().0 > 1);
+    let s = s3.state();
+    let log = &s.requests[first..];
+    let at = |pred: &dyn Fn(&mock::Logged) -> bool| log.iter().position(pred);
+    for (rel, data) in &files {
+        let key = format!("p/S/{rel}");
+        let trash = format!("p/{}/S/{rel}", out.backup_dir);
+        assert_eq!(&s.object(&trash).unwrap().data, data, "{rel}: the old one");
+        assert_ne!(&s.object(&key).unwrap().data, data, "{rel}: replaced");
+        let copied = at(&|r| r.method == "PUT" && r.key == trash).unwrap();
+        let checked = at(&|r| r.method == "HEAD" && r.key == trash).unwrap();
+        let replaced = at(&|r| {
+            r.key == key && (r.method == "PUT" || (r.method == "POST" && r.query == "uploads"))
+        })
+        .unwrap();
+        assert!(copied < checked && checked < replaced, "{rel}");
+    }
+    assert_eq!(s.object_deletes(), 0);
+}
+
+/// Workers in the Stop and failure tests: half as many as the 8 two-part files, so
+/// files are still waiting when the run stops.
+const WORKERS: usize = 4;
+
+/// Stop while every worker is in a multipart upload: they all stop, each upload is
+/// aborted (the only DELETEs), and nothing new starts.
+#[test]
+fn stop_halts_every_worker_and_aborts_each_upload() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("S");
+    many(&dir, 0, 8);
+    let s3 = Arc::new(MockS3::new());
+    let gauge = Gauge::new(&s3);
+    let d = gauged(&gauge, WORKERS);
+    let none = AtomicBool::new(false);
+    let claimed = d.claim(&dir, "abc", None, &none).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let late = Arc::new(AtomicUsize::new(0));
+    let (c, l, mut firsts) = (cancel.clone(), late.clone(), 0);
+    s3.state().hook = Some(Box::new(move |r| {
+        if c.load(Ordering::Relaxed) {
+            if r.method != "DELETE" {
+                l.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if r.url.contains("partNumber=1&") {
+            firsts += 1;
+            if firsts == WORKERS {
+                c.store(true, Ordering::Relaxed);
+            }
+        }
+    }));
+    let err = d
+        .archive(
+            &source(&dir),
+            &claimed,
+            SystemTime::now(),
+            &mut |_| {},
+            &cancel,
+        )
+        .unwrap_err();
+    assert!(matches!(err, ArchiveError::Cancelled), "{err}");
+    let s = s3.state();
+    assert!(s.uploads.is_empty(), "every upload aborted");
+    let created = s.count("POST", "uploads");
+    let completed = s
+        .requests
+        .iter()
+        .filter(|r| r.method == "POST" && r.query.starts_with("uploadId="))
+        .count();
+    assert!(created >= WORKERS);
+    assert_eq!(s.count("DELETE", "uploadId="), created - completed);
+    assert_eq!(s.object_deletes(), 0);
+    assert!(
+        late.load(Ordering::Relaxed) < WORKERS,
+        "only requests already on their way went out after Stop"
+    );
+}
+
+/// One file failing doesn't stop the others; a failure that needs the user (refused
+/// keys) stops every worker, aborts their uploads and fails the run.
+#[test]
+fn a_failure_in_one_worker() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("S");
+    many(&dir, 10, 0);
+    let s3 = Arc::new(MockS3::new());
+    let gauge = Gauge::new(&s3);
+    let d = gauged(&gauge, WORKERS);
+    s3.fail("PUT", "", "S004", Some(500), 100);
+    let out = run(&d, &source(&dir), "abc").unwrap();
+    assert_eq!(out.problems.len(), 1, "{:?}", out.problems);
+    assert!(out.problems[0].starts_with("Capture/S004.jpg: "));
+    assert_eq!(
+        out.stats.files_transferred,
+        Some(10),
+        "the other 9 and the snapshot"
+    );
+    assert!(s3.state().object("p/S/Capture/S004.jpg").is_none());
+
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("S");
+    many(&dir, 0, 8);
+    let s3 = Arc::new(MockS3::new());
+    let gauge = Gauge::new(&s3);
+    let d = gauged(&gauge, WORKERS);
+    s3.fail("PUT", "partNumber=2", "L002", Some(403), 1);
+    let err = run(&d, &source(&dir), "abc").unwrap_err();
+    assert!(matches!(err, ArchiveError::TargetNotUsable { .. }), "{err}");
+    assert!(err.to_string().contains("refused the access key"), "{err}");
+    let s = s3.state();
+    assert!(s.uploads.is_empty(), "every upload aborted");
+    assert!(s.object("p/S/Capture/L002.ARW").is_none());
+    assert!(
+        s.objects.len() < 9,
+        "the others stopped: not every file was sent"
+    );
+    assert_eq!(s.object_deletes(), 0);
+}

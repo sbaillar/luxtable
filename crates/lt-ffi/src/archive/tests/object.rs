@@ -341,6 +341,15 @@ fn connection_test_through_the_app_http() {
     assert!(!format!("{req:?}").contains("secret-ish"));
 }
 
+/// The app sizes its `URLSession` from this: it must be the archive's worker count.
+#[test]
+fn upload_workers_reach_the_app() {
+    assert_eq!(
+        archive_upload_workers() as usize,
+        lt_archive::object::UPLOAD_WORKERS
+    );
+}
+
 #[test]
 fn settings_problems_in_words() {
     assert_eq!(archive_object_settings_problem(settings("luxtable/")), None);

@@ -96,16 +96,25 @@ extension ObjectStoreSettings {
     }
 }
 
-/// `ArchiveHttp` over `BlockingHTTP` (Rust calls it on a worker thread, one part of at
-/// most 8 MB at a time): https, or plain http to a server on this network only (a LAN
-/// MinIO; lt-archive's settings check says the same); redirects refused, so a signed
-/// request never follows one to another host. Every response header is returned
+/// `ArchiveHttp` over `BlockingHTTP`: Rust's upload workers call it several at once
+/// (`archiveUploadWorkers()`), each with at most one 8 MB part, and nothing here makes
+/// them wait for each other. https, or plain http to a server on this network only (a
+/// LAN MinIO; lt-archive's settings check says the same); redirects refused, so a
+/// signed request never follows one to another host. Every response header is returned
 /// (`ETag`, `x-amz-meta-*`, `Date`).
 public final class URLSessionArchiveHTTP: ArchiveHttp, @unchecked Sendable {
     let http: BlockingHTTP
 
-    public init(session: URLSession = BlockingHTTP.makeSession()) {
+    public init(session: URLSession = URLSessionArchiveHTTP.makeSession()) {
         http = BlockingHTTP(session: session, schemes: .httpsOrLocalHTTP, timeout: 120)
+    }
+
+    /// `BlockingHTTP`'s session, allowing a connection to the bucket's host for every
+    /// upload worker (macOS allows 6 per host by default, which would hold the others).
+    public static func makeSession() -> URLSession {
+        let c = BlockingHTTP.makeConfiguration()
+        c.httpMaximumConnectionsPerHost = max(c.httpMaximumConnectionsPerHost, Int(archiveUploadWorkers()))
+        return URLSession(configuration: c)
     }
 
     public func send(request: ArchiveHttpRequest) throws -> ArchiveHttpResponse {

@@ -123,7 +123,8 @@ pub struct MockState {
     pub objects: BTreeMap<String, MockObject>,
     pub uploads: BTreeMap<String, MockUpload>,
     pub requests: Vec<Logged>,
-    /// Called (with the state unlocked) before each request is handled.
+    /// Called (with the state unlocked) before each request is handled; requests sent
+    /// at once take turns running it.
     pub hook: Option<Hook>,
     pub conditional: Conditional,
     pub race: Option<Race>,
@@ -183,10 +184,22 @@ impl MockState {
     }
 }
 
-/// The mock server.
+/// The mock server. It takes concurrent requests (the archive sends several at once).
 #[derive(Debug, Default)]
 pub struct MockS3 {
     state: Mutex<MockState>,
+    /// The hook in use, moved out of the state so that concurrent requests all run it
+    /// (one at a time) while the state stays free.
+    hook: HookSlot,
+}
+
+#[derive(Default)]
+struct HookSlot(Mutex<Option<Hook>>);
+
+impl std::fmt::Debug for HookSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HookSlot")
+    }
 }
 
 fn http_date(t: SystemTime) -> String {
@@ -546,14 +559,17 @@ impl MockS3 {
 
 impl Transport for MockS3 {
     fn send(&self, req: Request) -> Result<Response, String> {
-        let hook = self.state().hook.take();
-        if let Some(mut hook) = hook {
-            hook(&req);
-            let mut s = self.state();
-            if s.hook.is_none() {
-                s.hook = Some(hook);
-            }
+        // A hook just set replaces the one in use. The state isn't locked while the
+        // slot is (the hook locks it), so the two locks never wait on each other.
+        let new = self.state().hook.take();
+        let mut slot = self.hook.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if new.is_some() {
+            *slot = new;
         }
+        if let Some(hook) = slot.as_mut() {
+            hook(&req);
+        }
+        drop(slot);
         let (host, path, query) =
             sigv4::split_url(&req.url).ok_or_else(|| format!("bad URL {}", req.url))?;
         let (host, path, query) = (host.to_owned(), path.to_owned(), query.to_owned());

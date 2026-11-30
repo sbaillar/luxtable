@@ -351,8 +351,9 @@ pub struct ArchiveHttpResponse {
     pub body: Vec<u8>,
 }
 
-/// Implemented in Swift with `URLSession`. Called on a worker thread, one request
-/// at a time; blocks until the answer. Must not follow redirects.
+/// Implemented in Swift with `URLSession`. Called from the archive's upload workers,
+/// several requests at once (`lt_archive::object::UPLOAD_WORKERS`), each blocking until
+/// its answer: they must not wait for each other. Must not follow redirects.
 #[uniffi::export(with_foreign)]
 pub trait ArchiveHttp: Send + Sync {
     /// Any HTTP answer is `Ok` (whatever its status); `Err` means no answer.
@@ -384,6 +385,13 @@ impl Transport for HttpBridge {
             body: answer.body,
         })
     }
+}
+
+/// How many requests the object-storage archive sends at once (its upload workers):
+/// the app's `URLSession` must allow at least this many connections to one host.
+#[uniffi::export]
+pub fn archive_upload_workers() -> u32 {
+    lt_archive::object::UPLOAD_WORKERS as u32
 }
 
 /// What is wrong with `settings`, in words (`None`: they can be used): the bucket

@@ -85,8 +85,9 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// Sends requests. Called on a worker thread, one request at a time; must be
-/// thread-safe. `Err` is a transport failure (no answer: offline, DNS, TLS,
+/// Sends requests. Called from the archive's upload workers, several requests at
+/// once (one per worker, [`super::UPLOAD_WORKERS`]): must be thread-safe and must not
+/// make them wait for each other. `Err` is a transport failure (no answer: offline, DNS, TLS,
 /// timeout); any HTTP answer is `Ok`, whatever its status. Redirects must not be
 /// followed (a 3xx is an answer).
 pub trait Transport: Send + Sync {
