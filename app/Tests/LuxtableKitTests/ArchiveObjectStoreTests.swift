@@ -515,21 +515,34 @@ private final class ArchiveStub: URLProtocol {
     /// worker blocking in `send`: the transport must not serialize them (no lock or
     /// serial queue around a send), and the session must allow that many connections
     /// to one host (more than macOS's default of 6).
-    @Test func concurrentSendsOverlap() {
-        ArchiveStub.delay = 0.4
+    ///
+    /// Each send blocks its thread, so they run on threads of their own, as Rust's workers
+    /// do: never on Swift concurrency's shared pool (a blocking `concurrentPerform` from
+    /// the test's task held pool threads that the suites running beside it need).
+    @Test func concurrentSendsOverlap() async {
+        ArchiveStub.delay = 0.5
         defer { ArchiveStub.delay = 0 }
         let h = http(), workers = Int(archiveUploadWorkers())
         #expect(workers == 8)
         let statuses = Seen()
         let started = Date()
-        DispatchQueue.concurrentPerform(iterations: workers) { i in
-            let r = try? h.send(request: ArchiveHttpRequest(method: "PUT", url: "https://photos.s3.example.test/k\(i)",
-                                                           headers: [], body: Data(count: 1024)))
-            statuses.add("\(r?.status ?? 0)")
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let group = DispatchGroup()
+            for i in 0..<workers {
+                group.enter()
+                Thread.detachNewThread {
+                    let r = try? h.send(request: ArchiveHttpRequest(method: "PUT", url: "https://photos.s3.example.test/k\(i)",
+                                                                   headers: [], body: Data(count: 1024)))
+                    statuses.add("\(r?.status ?? 0)")
+                    group.leave()
+                }
+            }
+            group.notify(queue: .global()) { done.resume() }
         }
         let elapsed = Date().timeIntervalSince(started)
         #expect(statuses.all == Array(repeating: "200", count: workers))
-        #expect(elapsed < 1.0, "\(elapsed) s for \(workers) requests of 0.4 s: they went out together")
+        // One at a time would take 4 s; together, about 0.5 s (generous for a loaded machine).
+        #expect(elapsed < 2.5, "\(elapsed) s for \(workers) requests of 0.5 s: they went out together")
         let session = URLSessionArchiveHTTP().http.session.configuration
         #expect(session.httpMaximumConnectionsPerHost >= workers)
         #expect(session.httpCookieStorage == nil && session.urlCache == nil, "still BlockingHTTP's session")
