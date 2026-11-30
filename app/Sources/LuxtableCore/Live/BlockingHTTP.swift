@@ -52,12 +52,17 @@ public struct BlockingHTTP: Sendable {
 
     /// An ephemeral session that keeps no cookies and no cache.
     public static func makeSession() -> URLSession {
+        URLSession(configuration: makeConfiguration())
+    }
+
+    /// `makeSession`'s configuration, for a caller that changes more.
+    public static func makeConfiguration() -> URLSessionConfiguration {
         let c = URLSessionConfiguration.ephemeral
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
         c.httpCookieAcceptPolicy = .never
         c.urlCache = nil
-        return URLSession(configuration: c)
+        return c
     }
 
     /// Whether plain http may go to `host`: a loopback, private (RFC 1918) or link-local

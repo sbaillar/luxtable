@@ -32,6 +32,10 @@
 //! stays bounded. A failed or cancelled upload is aborted (`AbortMultipartUpload`
 //! drops the parts; there is no object yet, so nothing the user had is touched).
 //!
+//! **Several files at once.** [`UPLOAD_WORKERS`] files are archived at the same time,
+//! each by its own worker doing exactly what one file always did (hash, `HeadObject`,
+//! trash copy, upload, verify), so memory stays at one part per worker.
+//!
 //! Requests go through the [`http::Transport`] seam (`URLSession` in the app).
 
 use std::collections::{BTreeMap, HashMap};
@@ -39,7 +43,8 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -70,6 +75,12 @@ pub use sigv4::Credentials;
 /// Upload part size, and the largest file sent in one `PutObject`. Small enough that
 /// a part goes through a slow uplink well within the archive watchdog's patience.
 pub const PART_SIZE: usize = 8 * 1024 * 1024;
+/// Files archived at the same time, each by its own worker holding at most one part
+/// ([`PART_SIZE`]) in memory. On a simulated network (docs/BENCHMARKS.md, "Archive"),
+/// 200 ARWs went up 56 → 458 MB/s to a LAN server and 28 → 218 MB/s to a bucket 30 ms
+/// away with 8 workers instead of one (4: 228 and 113). The app's `URLSession` allows
+/// this many connections per host (`archive_upload_workers` in lt-ffi).
+pub const UPLOAD_WORKERS: usize = 8;
 /// S3's limit on parts per upload.
 const MAX_PARTS: u64 = 10_000;
 /// The largest object a single `CopyObject` can copy.
@@ -228,6 +239,7 @@ pub struct ConnectionReport {
 }
 
 /// Why one file wasn't archived: a problem for that file, or a reason to stop the run.
+#[derive(Debug)]
 enum FileError {
     /// Listed as not archived; the run goes on.
     Problem(String),
@@ -392,6 +404,7 @@ pub struct ObjectDestination {
     cfg: ObjectStoreConfig,
     prefix: String,
     client: Client,
+    workers: usize,
 }
 
 impl ObjectDestination {
@@ -415,7 +428,16 @@ impl ObjectDestination {
             cfg,
             prefix,
             client: Client::new(transport, creds, endpoint),
+            workers: UPLOAD_WORKERS,
         })
+    }
+
+    /// The same destination archiving `workers` files at once (at least 1; the
+    /// default is [`UPLOAD_WORKERS`]).
+    #[must_use]
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers.max(1);
+        self
     }
 
     /// The same destination with another retry policy (tests).
@@ -611,8 +633,9 @@ impl ObjectDestination {
         replace_in_place: bool,
         stamp: &str,
         sent: &mut dyn FnMut(u64),
-        cancel: &AtomicBool,
+        stop: Stop<'_>,
     ) -> Result<(String, bool), FileError> {
+        let cancel = stop.cancel;
         let local = |e: std::io::Error| FileError::Problem(e.to_string());
         let meta = |hash: &str| {
             vec![
@@ -628,7 +651,7 @@ impl ObjectDestination {
         };
         let hash = match &small {
             Some(body) => blake3::hash(body).to_hex().to_string(),
-            None => hash_file(&f.path, cancel)?,
+            None => hash_file(&f.path, stop)?,
         };
         let size = small.as_ref().map_or(f.size, |b| b.len() as u64);
         if let Some(head) = self.client.head_object(key, cancel)? {
@@ -650,7 +673,7 @@ impl ObjectDestination {
                 );
             }
         } else {
-            self.multipart(f, key, &hash, &meta(&hash), sent, cancel)?;
+            self.multipart(f, key, &hash, &meta(&hash), sent, stop)?;
         }
         self.verify(key, size, &hash, cancel)?;
         Ok((hash, true))
@@ -664,8 +687,9 @@ impl ObjectDestination {
         hash: &str,
         meta: &[(&str, String)],
         sent: &mut dyn FnMut(u64),
-        cancel: &AtomicBool,
+        stop: Stop<'_>,
     ) -> Result<(), FileError> {
+        let cancel = stop.cancel;
         let mut file =
             std::fs::File::open(&f.path).map_err(|e| FileError::Problem(e.to_string()))?;
         let id = self.client.create_multipart(key, meta, cancel)?;
@@ -676,7 +700,7 @@ impl ObjectDestination {
             let mut md5s = Vec::new();
             let mut hasher = blake3::Hasher::new();
             loop {
-                if cancel.load(Ordering::Relaxed) {
+                if stop.now() {
                     return Err(FileError::Stop(ObjectError::Cancelled));
                 }
                 let n = read_full(&mut file, &mut buf)
@@ -744,13 +768,41 @@ fn hex_bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
+/// When a file's work stops early: the user's Stop (`cancel`, which every request
+/// checks too), or `halt`, set when another worker's failure stops the run (checked
+/// between files, parts and hash chunks, so the others stop within one part and
+/// abort their uploads).
+#[derive(Clone, Copy)]
+struct Stop<'a> {
+    cancel: &'a AtomicBool,
+    halt: &'a AtomicBool,
+}
+
+impl Stop<'_> {
+    fn now(self) -> bool {
+        self.cancel.load(Ordering::Relaxed) || self.halt.load(Ordering::Relaxed)
+    }
+}
+
+/// What a worker tells the run.
+enum Event {
+    /// Bytes of a file done (sent, or found already stored).
+    Sent(u64),
+    /// File `index` of the run's list finished; `sent` bytes were reported for it.
+    Done {
+        index: usize,
+        sent: u64,
+        result: Result<(String, bool), FileError>,
+    },
+}
+
 /// BLAKE3 of a file, streamed.
-fn hash_file(path: &Path, cancel: &AtomicBool) -> Result<String, FileError> {
+fn hash_file(path: &Path, stop: Stop<'_>) -> Result<String, FileError> {
     let mut f = std::fs::File::open(path).map_err(|e| FileError::Problem(e.to_string()))?;
     let mut h = blake3::Hasher::new();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
-        if cancel.load(Ordering::Relaxed) {
+        if stop.now() {
             return Err(FileError::Stop(ObjectError::Cancelled));
         }
         let n = read_full(&mut f, &mut buf).map_err(|e| FileError::Problem(e.to_string()))?;
@@ -946,54 +998,108 @@ impl Destination for ObjectDestination {
                 let _ = lt_fsutil::write_atomic(&cache_path, &b);
             }
         };
-        for f in todo {
-            if cancel.load(Ordering::Relaxed) {
-                save(&cache);
-                return Err(ArchiveError::Cancelled);
-            }
-            let key = format!("{folder_prefix}{}", f.rel);
-            let before = t.done;
-            let r = self.put_file(
-                f,
-                &key,
-                f.rel == SNAPSHOT_REL,
-                &stamp,
-                &mut |n| {
-                    t.done += n;
-                    progress(&t.progress());
-                },
-                cancel,
-            );
-            match r {
-                Ok((blake3, uploaded)) => {
-                    if uploaded {
-                        stats = stats.then(RunStats {
-                            bytes_transferred: Some(f.size),
-                            files_transferred: Some(1),
-                            files_checked: None,
+        // Workers take files in turn and report here; this thread keeps the cache, the
+        // figures and the progress. A failure that stops the run halts the others.
+        let next = AtomicUsize::new(0);
+        let halt = AtomicBool::new(false);
+        let stop = Stop {
+            cancel,
+            halt: &halt,
+        };
+        let mut failure: Option<ObjectError> = None;
+        let mut finished = 0;
+        // Listed in the walk's order, whatever order the workers finish in.
+        let mut file_problems = BTreeMap::new();
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            for _ in 0..self.workers.min(todo.len()) {
+                let (tx, next, todo, stamp) = (tx.clone(), &next, &todo, &stamp);
+                let folder_prefix = &folder_prefix;
+                scope.spawn(move || {
+                    while !stop.now() {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(f) = todo.get(index) else { break };
+                        let key = format!("{folder_prefix}{}", f.rel);
+                        let mut sent = 0;
+                        let result = self.put_file(
+                            f,
+                            &key,
+                            f.rel == SNAPSHOT_REL,
+                            stamp,
+                            &mut |n| {
+                                sent += n;
+                                let _ = tx.send(Event::Sent(n));
+                            },
+                            stop,
+                        );
+                        let _ = tx.send(Event::Done {
+                            index,
+                            sent,
+                            result,
                         });
                     }
-                    cache.insert(
-                        f.rel.clone(),
-                        Uploaded {
-                            size: f.size,
-                            mtime: f.mtime,
-                            blake3,
-                        },
-                    );
-                }
-                Err(FileError::Problem(why)) => {
-                    cache.remove(&f.rel);
-                    problems.push(format!("{}: {why}", f.rel));
-                }
-                Err(FileError::Stop(e)) => {
-                    save(&cache);
-                    return Err(self.err(e));
-                }
+                });
             }
-            t.done = t.done.max(before + f.size).min(t.total);
-            t.files += 1;
-            progress(&t.progress());
+            drop(tx);
+            for event in rx {
+                let (index, sent, result) = match event {
+                    Event::Sent(n) => {
+                        t.done = (t.done + n).min(t.total);
+                        progress(&t.progress());
+                        continue;
+                    }
+                    Event::Done {
+                        index,
+                        sent,
+                        result,
+                    } => (index, sent, result),
+                };
+                let f = todo[index];
+                match result {
+                    Ok((blake3, uploaded)) => {
+                        if uploaded {
+                            stats = stats.then(RunStats {
+                                bytes_transferred: Some(f.size),
+                                files_transferred: Some(1),
+                                files_checked: None,
+                            });
+                        }
+                        cache.insert(
+                            f.rel.clone(),
+                            Uploaded {
+                                size: f.size,
+                                mtime: f.mtime,
+                                blake3,
+                            },
+                        );
+                    }
+                    Err(FileError::Problem(why)) => {
+                        cache.remove(&f.rel);
+                        file_problems.insert(index, format!("{}: {why}", f.rel));
+                    }
+                    // Stopped: by the user, or after another worker's failure.
+                    Err(FileError::Stop(ObjectError::Cancelled)) => continue,
+                    Err(FileError::Stop(e)) => {
+                        halt.store(true, Ordering::Relaxed);
+                        failure.get_or_insert(e);
+                        continue;
+                    }
+                }
+                // Skipped, or failed part-way: all of the file's bytes count as done.
+                t.done = (t.done + f.size.saturating_sub(sent)).min(t.total);
+                t.files += 1;
+                finished += 1;
+                progress(&t.progress());
+            }
+        });
+        problems.extend(file_problems.into_values());
+        if let Some(e) = failure {
+            save(&cache);
+            return Err(self.err(e));
+        }
+        if finished < todo.len() {
+            save(&cache);
+            return Err(ArchiveError::Cancelled);
         }
         save(&cache);
         Ok(ArchiveOutcome {

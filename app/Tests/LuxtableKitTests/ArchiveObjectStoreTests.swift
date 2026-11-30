@@ -356,11 +356,24 @@ private final class ArchiveStub: URLProtocol {
     nonisolated(unsafe) static var silent = false
     /// Answers with a redirect to this URL.
     nonisolated(unsafe) static var redirect: URL?
+    /// Answers this long after the request (from another thread), so requests overlap.
+    nonisolated(unsafe) static var delay: TimeInterval = 0
+    private static let lock = NSLock()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Self.seen.append(request)
+        Self.lock.withLock { Self.seen.append(request) }
         if Self.silent { return }
+        if Self.delay > 0 {
+            let client = client, request = request
+            nonisolated(unsafe) let me = self
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.delay) {
+                let r = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!
+                client?.urlProtocol(me, didReceive: r, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocolDidFinishLoading(me)
+            }
+            return
+        }
         if let to = Self.redirect, request.url != to {
             let r = HTTPURLResponse(url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1",
                                     headerFields: ["Location": to.absoluteString])!
@@ -496,6 +509,30 @@ private final class ArchiveStub: URLProtocol {
                                                             headers: [], body: Data()))
         #expect(r.status == 307 && r.body != Data("followed".utf8))
         #expect(ArchiveStub.seen.map(\.url?.host) == ["photos.s3.example.test"], "nothing went to the other host")
+    }
+
+    /// The archive uploads several files at once (lt-archive's `UPLOAD_WORKERS`), each
+    /// worker blocking in `send`: the transport must not serialize them (no lock or
+    /// serial queue around a send), and the session must allow that many connections
+    /// to one host (more than macOS's default of 6).
+    @Test func concurrentSendsOverlap() {
+        ArchiveStub.delay = 0.4
+        defer { ArchiveStub.delay = 0 }
+        let h = http(), workers = Int(archiveUploadWorkers())
+        #expect(workers == 8)
+        let statuses = Seen()
+        let started = Date()
+        DispatchQueue.concurrentPerform(iterations: workers) { i in
+            let r = try? h.send(request: ArchiveHttpRequest(method: "PUT", url: "https://photos.s3.example.test/k\(i)",
+                                                           headers: [], body: Data(count: 1024)))
+            statuses.add("\(r?.status ?? 0)")
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(statuses.all == Array(repeating: "200", count: workers))
+        #expect(elapsed < 1.0, "\(elapsed) s for \(workers) requests of 0.4 s: they went out together")
+        let session = URLSessionArchiveHTTP().http.session.configuration
+        #expect(session.httpMaximumConnectionsPerHost >= workers)
+        #expect(session.httpCookieStorage == nil && session.urlCache == nil, "still BlockingHTTP's session")
     }
 
     @Test func noAnswerThrows() {
