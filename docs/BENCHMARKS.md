@@ -421,3 +421,51 @@ did the same: one `dd` writer of 1000 MiB did 27–42 MB/s, four concurrent writ
 36 MB/s combined, and `cp` of one 50 MB ARW took 1.26 s. Turning that sysctl on and
 mounting the share with `-o async` (the export was already async) took raw writes to
 about 1 GB/s. The tables above were measured with that setting.
+
+### Object storage (simulated network)
+
+How fast the archive uploads a session to S3-compatible object storage, and why it
+archives several files at once (lt-archive `object::UPLOAD_WORKERS`). **These numbers
+come from a simulated network, not a real bucket**: they show what overlapping
+requests buys under the model below, not what a given service will do.
+
+**Setup.** The same Mac mini (M4 Pro, 14 cores, 64 GB). The session is 200 files of
+49 MB (9.8 GB) of pseudo-random bytes, each different, so every run hashes and sends
+everything (7 parts of up to 8 MB per file). `crates/lt-archive/tests/object_throughput.rs`
+(ignored; `LT_BENCH_*` variables) runs one `ObjectDestination::archive` into an empty
+bucket and divides the bytes sent by the time it took. The bucket is an in-process
+S3 that keeps only sizes and metadata; in front of it, every request waits one round
+trip plus its body at a per-connection rate, and all requests share an aggregate rate:
+
+- **LAN**: 2 ms round trip, 100 MB/s per connection, 1 GB/s in all (a server on 10 GbE);
+- **internet**: 30 ms round trip, 50 MB/s per connection, 250 MB/s in all (a bucket in
+  the cloud over a 2 Gb/s uplink).
+
+Everything on the Mac is real: reading the files, BLAKE3, MD5 and SHA-256 of every
+part, `SigV4`, the copies of each request. Three runs each, interleaved (each
+repetition goes through every worker count). "1 worker" is the archive as it was
+before (one file, one request at a time). Medians, MB/s:
+
+| workers | LAN | internet |
+|---|---|---|
+| 1 | 56 | 28 |
+| 2 | 113 | 56 |
+| 4 | 228 | 113 |
+| 6 | 336 | 167 |
+| **8** | **458** | **218** |
+
+The three runs of each were within 1% of each other. With no network at all (profile
+`none`, 20 files) one worker did 214 MB/s and four 765 MB/s: the Mac's own work per
+file (hashing, MD5 twice, SHA-256 once, copies) is about 0.23 s for 49 MB, which is
+why one worker gets only 56 MB/s of a 100 MB/s connection on the LAN.
+
+The gain is close to linear because each worker spends most of its time waiting
+(round trips, the per-connection rate, its own hashing), until the aggregate rate is
+reached: on the internet model 8 workers fill 87% of it, so more would add little.
+The default is 8: the best of both models, at a memory cost of one 8 MB part per
+worker in Luxtable's buffers (64 MB; about three times that counting the copies Rust
+and the app's `URLSession` make of each request in flight). macOS's `URLSession` opens
+at most 6 connections per host by default, so the app's archive session allows
+`archive_upload_workers()` (8). Where one connection already fills the uplink (a slow
+home connection), more workers can't help, but they cost nothing beyond that memory.
+One large file (a long video) still goes up one part at a time over one connection.
